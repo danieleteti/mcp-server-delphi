@@ -28,7 +28,7 @@ interface
 
 uses
   System.SysUtils, System.Rtti, System.RegularExpressions,
-  JsonDataObjects, MVCFramework.MCP.Types;
+  JsonDataObjects, MVCFramework, MVCFramework.MCP.Types;
 
 type
   EMCPSessionError = class(Exception);
@@ -60,7 +60,8 @@ type
   private
     FServer: TObject;  { Actually TMCPServer; typed as TObject to avoid circular reference }
     FSessionId: string;
-    FCaller: TMCPCaller;
+    FContext: TWebContext;
+    FTransport: TMCPTransportKind;
     FModern: Boolean;
     function ListCacheScope: string;
   public
@@ -102,7 +103,9 @@ type
     function DoPromptsGet(AParams: TJDOJsonObject): TJDOJsonObject;
 
     property SessionId: string read FSessionId write FSessionId;
-    property Caller: TMCPCaller read FCaller write FCaller;
+    { nil on stdio. }
+    property Context: TWebContext read FContext write FContext;
+    property Transport: TMCPTransportKind read FTransport write FTransport;
     property Modern: Boolean read FModern;
   end;
 
@@ -188,7 +191,8 @@ function TMCPRequestHandler.ListCacheScope: string;
 begin
   { What a list contains may depend on who asks (an authenticated caller):
     shared caches must not keep it. }
-  if FCaller.UserName.IsEmpty then
+  if not (Assigned(FContext) and FContext.LoggedUserExists and
+     not FContext.LoggedUser.UserName.IsEmpty) then
     Result := 'public'
   else
     Result := 'private';
@@ -383,12 +387,13 @@ var
 begin
   LServer := TMCPServer(FServer);
 
-  { Log if server identity is still at default values — developer reminder.
+  { Log if server identity was never assigned - developer reminder. An explicit
+    value equal to the default ('1.0.0') is a choice, not an oversight.
     Defaults are set in TMCPServer.Create; do NOT write here (race condition). }
-  if LServer.ServerName = 'MCPServer' then
-    LogW('MCP: ServerName is default "MCPServer". Set TMCPServer.Instance.ServerName in .dpr.');
-  if LServer.ServerVersion = '1.0.0' then
-    LogW('MCP: ServerVersion is default "1.0.0". Set TMCPServer.Instance.ServerVersion in .dpr.');
+  if not LServer.ServerNameAssigned then
+    LogW('MCP: ServerName not set, using the default "MCPServer". Set TMCPServer.Instance.ServerName at startup.');
+  if not LServer.ServerVersionAssigned then
+    LogW('MCP: ServerVersion not set, using the default "1.0.0". Set TMCPServer.Instance.ServerVersion at startup.');
 
   { PC-1: Version negotiation }
   var LClientVersion: string;
@@ -588,7 +593,7 @@ begin
 
   LProvider := LToolInfo.ProviderClass.Create;
   try
-    LProvider.Caller := FCaller;
+    LProvider.Bind(FContext, FTransport);
     LToolResult := LToolInfo.RttiMethod.Invoke(LProvider, LArgs).AsType<TMCPToolResult>;
     Result := LToolResult.ToJSON;
   finally
@@ -734,7 +739,7 @@ begin
 
   LProvider := LInfo.ProviderClass.Create;
   try
-    LProvider.Caller := FCaller;
+    LProvider.Bind(FContext, FTransport);
     if LInfo.IsTemplate then
     begin
       // Method signature: (URI, var1, var2, ...) all strings. Build the
@@ -825,7 +830,7 @@ begin
   try
     LProvider := LInfo.ProviderClass.Create;
     try
-      LProvider.Caller := FCaller;
+      LProvider.Bind(FContext, FTransport);
       LPromptResult := LInfo.RttiMethod.Invoke(LProvider,
         [TValue.From<TJDOJsonObject>(LArgs)]).AsType<TMCPPromptResult>;
       Result := LPromptResult.ToJSON;

@@ -22,7 +22,7 @@ procedure ConfigureEngine(AEngine: TMVCEngine);
 implementation
 
 uses
-  System.SysUtils, System.Classes, System.SyncObjs,
+  System.SysUtils, System.Classes, System.SyncObjs, System.Generics.Collections,
   TestFlagsU,
   TestAuthHandlerU,
   MVCFramework.JWT,
@@ -30,7 +30,8 @@ uses
   System.TypInfo,
   MVCFramework.Commons,
   MVCFramework.MinimalAPI,
-  MVCFramework.MCP.Guard,
+  MVCFramework.Filters,
+  MVCFramework.MCP.Types,
   MVCFramework.MCP.Server,
   MVCFramework.MCP.Bridge,
   // Test provider units self-register in their initialization sections.
@@ -117,24 +118,38 @@ begin
       raise Exception.Create('concurrent bridge registration failed: ' + LErrors[I]);
 end;
 
-function GuardOptionsFromFlags: TMCPGuardOptions;
+// The DMVC request guards the flags describe: bearer token (401), or the Host
+// check when nothing authenticates (403), then the verbs (405). Origin and verb are the endpoint's own
+// (TMCPServer.AllowedOrigins), set from --allowed-origin whatever the guards.
+procedure MountGuards(AEngine: TMVCEngine);
 var
-  LValue: string;
+  LPath, LValue: string;
+  LTokens: TArray<TPair<string, string>>;
+  LChecks: TJWTCheckableClaims;
 begin
-  Result := TMCPGuardOptions.Create;
-  if FlagPresent('--jwt') or FlagPresent('--auth-elsewhere') then
-    Result := Result.AuthenticationHandledElsewhere;
+  LPath := MCP_ENDPOINT;
   if FlagPresent('--guard-path') then
-    Result := Result.EndpointPath(FlagValue('--guard-path', ''));
-  // name=value, or just value (named test-client)
+    LPath := FlagValue('--guard-path', '');
   for LValue in FlagValues('--auth-token') do
     if LValue.Contains('=') then
-      Result := Result.BearerToken(LValue.Substring(0, LValue.IndexOf('=')),
-        LValue.Substring(LValue.IndexOf('=') + 1))
+      LTokens := LTokens + [TPair<string, string>.Create(
+        LValue.Substring(0, LValue.IndexOf('=')), LValue.Substring(LValue.IndexOf('=') + 1))]
     else
-      Result := Result.BearerToken('test-client', LValue);
-  Result := Result.AllowedOrigins(FlagValues('--allowed-origin'));
-  Result := Result.AllowedHosts(FlagValues('--allowed-host'));
+      LTokens := LTokens + [TPair<string, string>.Create('test-client', LValue)];
+  if Length(LTokens) > 0 then
+    AEngine.UseHTTPFilter(BearerAuthFilter(StaticBearerTokens(LTokens), LPath))
+  else if FlagPresent('--jwt') and not FlagPresent('--jwt-lax') then
+  begin
+    LChecks := [TJWTCheckableClaim.ExpirationTime, TJWTCheckableClaim.NotBefore];
+    if not FlagPresent('--jwt-no-iat') then
+      Include(LChecks, TJWTCheckableClaim.IssuedAt);
+    AEngine.UseHTTPFilter(BearerAuthFilter(JWTBearerValidator(TEST_JWT_SECRET, LChecks), LPath));
+  end
+  else if not (FlagPresent('--jwt') or FlagPresent('--auth-elsewhere')) then
+    AEngine.UseHTTPFilter(AllowedHostFilter(FlagValues('--allowed-host'), LPath));
+  // GET <path>/describe and /proxy of the JSON-RPC publisher never reach the
+  // endpoint's hook: only a filter limits them.
+  AEngine.UseHTTPFilter(AllowedMethodsFilter([httpPOST, httpDELETE], LPath));
 end;
 
 // Test only: reports who the guard authenticated, after the rest of the pipeline.
@@ -151,26 +166,27 @@ end;
 
 procedure ConfigureEngine(AEngine: TMVCEngine);
 begin
+  TMCPServer.Instance.AllowedOrigins := FlagValues('--allowed-origin');
   if not FlagPresent('--no-guard') then
-    AEngine.UseHTTPFilter(MCPGuard(GuardOptionsFromFlags));
+    MountGuards(AEngine);
   // After the guard (which marks the request), before the endpoint.
   if FlagPresent('--jwt') and FlagPresent('--jwt-no-iat') then
     // A claims setup without IssuedAt, and no check of it.
     AEngine.AddMiddleware(TMVCJWTAuthenticationMiddleware.Create(
-      TTestAuthHandler.Create(False),
+      TTestAuthHandler.Create(True),
       procedure(const JWT: TJWT)
       begin
         JWT.Claims.Issuer := 'mcp-tests';
         JWT.Claims.ExpirationTime := Now + 1;
         JWT.Claims.NotBefore := Now - 1;
       end,
-      'a-secret-long-enough-not-to-be-refused-at-startup',
+      TEST_JWT_SECRET,
       '/login',
       [TJWTCheckableClaim.ExpirationTime, TJWTCheckableClaim.NotBefore],
       300))
   else if FlagPresent('--jwt') then
     AEngine.AddMiddleware(TMVCJWTAuthenticationMiddleware.Create(
-      TTestAuthHandler.Create(FlagPresent('--jwt-lax')),
+      TTestAuthHandler.Create(True),
       procedure(const JWT: TJWT)
       begin
         JWT.Claims.Issuer := 'mcp-tests';
@@ -178,7 +194,7 @@ begin
         JWT.Claims.NotBefore := Now - 1;
         JWT.Claims.IssuedAt := Now;
       end,
-      'a-secret-long-enough-not-to-be-refused-at-startup',
+      TEST_JWT_SECRET,
       '/login',
       [TJWTCheckableClaim.ExpirationTime, TJWTCheckableClaim.NotBefore, TJWTCheckableClaim.IssuedAt],
       300));

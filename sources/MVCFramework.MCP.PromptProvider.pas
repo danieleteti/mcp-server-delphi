@@ -49,12 +49,8 @@ type
     function ToJSON: TJDOJsonObject;
   end;
 
-  TMCPPromptProvider = class
-  private
-    FCaller: TMCPCaller;
+  TMCPPromptProvider = class(TMCPProviderBase)
   public
-    { Set by the transport before the method is invoked. }
-    property Caller: TMCPCaller read FCaller write FCaller;
     constructor Create; virtual;
     destructor Destroy; override;
   end;

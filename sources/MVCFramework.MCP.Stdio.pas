@@ -58,15 +58,11 @@ const
 { TMCPStdioTransport }
 
 constructor TMCPStdioTransport.Create(AServer: TObject);
-var
-  LCaller: TMCPCaller;
 begin
   inherited Create;
   FServerRef := AServer;
   FHandler := TMCPRequestHandler.Create(AServer);
-  LCaller := Default(TMCPCaller);
-  LCaller.Transport := TMCPTransportKind.Stdio;
-  FHandler.Caller := LCaller;
+  FHandler.Transport := TMCPTransportKind.Stdio;
 end;
 
 destructor TMCPStdioTransport.Destroy;

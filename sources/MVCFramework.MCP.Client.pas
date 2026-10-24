@@ -211,8 +211,8 @@ type
     // Connection timeout (ms). Default 10000 — fail fast if the server is down.
     property ConnectionTimeoutMs: Integer read FConnectionTimeoutMs write FConnectionTimeoutMs;
     // Sent as "Authorization: Bearer <token>" on every request. This is how a
-    // client says who it is to a server behind MCPGuard or a JWT middleware:
-    // the tools then see that user in Caller.UserName / Caller.Roles. One
+    // client says who it is to a server behind a bearer-token filter or a JWT middleware:
+    // the tools then see that user in Context.LoggedUser. One
     // client per user (the agent can be given it with SetMCPClient).
     property BearerToken: string read FBearerToken write FBearerToken;
   end;

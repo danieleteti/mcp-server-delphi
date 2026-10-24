@@ -72,7 +72,12 @@ begin
     end);
   try
     ConfigureEngine(LEngine);
-    LServer := TMVCServerFactory.CreateIndyDirect(LEngine);
+    // --httpsys: the kernel-mode host (needs a URL reservation or an elevated
+    // prompt), to run the security suite where the router sees other paths.
+    if FlagPresent('--httpsys') then
+      LServer := TMVCServerFactory.CreateHttpSys(LEngine)
+    else
+      LServer := TMVCServerFactory.CreateIndyDirect(LEngine);
     LServer.KeepAlive := dotEnv.Env('dmvc.indy.keep_alive', True);
     LServer.MaxConnections := dotEnv.Env('dmvc.webbroker.max_connections', 0);
     LServer.ListenQueue := dotEnv.Env('dmvc.indy.listen_queue', 500);
@@ -93,10 +98,18 @@ begin
       LProtocol := 'http';
     end;
 
-    LServer.Listen(APort);
+    // HTTP.sys registers http://localhost:port/ without a URL reservation;
+    // Listen(APort) alone would register http://+:port/ and need one.
+    if FlagPresent('--httpsys') then
+      LServer.Listen(APort, 'localhost')
+    else
+      LServer.Listen(APort);
 
     LogI('MCP Test Server listening on ' + LProtocol + '://localhost:' + APort.ToString + '/mcp');
-    LogI('Server type: Indy Direct');
+    if FlagPresent('--httpsys') then
+      LogI('Server type: HTTP.sys')
+    else
+      LogI('Server type: Indy Direct');
     LogI('Registered tools: ' + TMCPServer.Instance.Tools.Count.ToString);
     LogI('Registered resources: ' + TMCPServer.Instance.Resources.Count.ToString);
     LogI('Registered prompts: ' + TMCPServer.Instance.Prompts.Count.ToString);

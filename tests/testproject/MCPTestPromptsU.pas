@@ -59,7 +59,8 @@ implementation
 uses
   System.SysUtils,
   MVCFramework.MCP.Types,
-  MVCFramework.MCP.Server;
+  MVCFramework.MCP.Server,
+  MCPTestToolsU;
 
 { TTestPrompts }
 
@@ -124,12 +125,8 @@ begin
 end;
 
 function TTestPrompts.WhoAmI(const Arguments: TJDOJsonObject): TMCPPromptResult;
-const
-  TRANSPORT: array [TMCPTransportKind] of string = ('http', 'stdio');
 begin
-  Result := TMCPPromptResult.Create('Caller',
-    [PromptMessage('user',
-      TRANSPORT[Caller.Transport] + '|' + Caller.UserName + '|' + string.Join(',', Caller.Roles))]);
+  Result := TMCPPromptResult.Create('Caller', [PromptMessage('user', CallerText(Self))]);
 end;
 
 initialization

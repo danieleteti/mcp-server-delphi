@@ -27,7 +27,7 @@ unit MVCFramework.MCP.Types;
 interface
 
 uses
-  JsonDataObjects;
+  System.SysUtils, JsonDataObjects, MVCFramework;
 
 const
   MCP_SERVER_LIBRARY_VERSION = '0.10.0';
@@ -46,14 +46,6 @@ const
   MCP_ERR_MISSING_CAPABILITY = -32021;
   MCP_ERR_UNSUPPORTED_VERSION = -32022;
   MCP_ENDPOINT = '/mcp';
-  { Set in TWebContext.Data by MCPGuard on every request it let through. The
-    value says whether the guard authenticated the request itself (token, or
-    nothing to authenticate) or left authentication to the application
-    (AuthenticationHandledElsewhere): in that case the endpoint also requires
-    a valid logged user. }
-  MCP_GUARD_MARK = 'mcp.guard';
-  MCP_GUARD_VETTED = '1';
-  MCP_GUARD_VETTED_AUTH_ELSEWHERE = 'auth-elsewhere';
   MCP_SESSION_HEADER = 'Mcp-Session-Id';
   MCP_ERR_SESSION = -32001;
 
@@ -80,12 +72,23 @@ type
   TMCPTransportKind = (Http, Stdio);
   {$SCOPEDENUMS OFF}
 
-  { Who is calling, as far as the transport knows. Empty user on stdio and on
-    an unauthenticated HTTP endpoint. }
-  TMCPCaller = record
-    Transport: TMCPTransportKind;
-    UserName: string;
-    Roles: TArray<string>;
+  EMCPContextNotAvailable = class(Exception);
+
+  { Base of the tool, resource and prompt providers. The transport binds the
+    request context before the method is invoked. }
+  TMCPProviderBase = class
+  private
+    FContext: TWebContext;
+    FTransport: TMCPTransportKind;
+    function GetContext: TWebContext;
+  public
+    procedure Bind(AContext: TWebContext; ATransport: TMCPTransportKind);
+    { False on stdio: no engine, filter, session or logged user there. }
+    function HasContext: Boolean;
+    { The request's context (LoggedUser, Session, headers...). Raises
+      EMCPContextNotAvailable on stdio instead of returning nil. }
+    property Context: TWebContext read GetContext;
+    property Transport: TMCPTransportKind read FTransport;
   end;
 
   TMCPCapabilities = record
@@ -109,8 +112,27 @@ type
 
 implementation
 
-uses
-  System.SysUtils;
+{ TMCPProviderBase }
+
+procedure TMCPProviderBase.Bind(AContext: TWebContext; ATransport: TMCPTransportKind);
+begin
+  FContext := AContext;
+  FTransport := ATransport;
+end;
+
+function TMCPProviderBase.HasContext: Boolean;
+begin
+  Result := FContext <> nil;
+end;
+
+function TMCPProviderBase.GetContext: TWebContext;
+begin
+  if FContext = nil then
+    raise EMCPContextNotAvailable.Create('No request context on the ' +
+      'stdio transport: there is no engine, filter, session or logged user. ' +
+      'Check HasContext (or Transport) before reading Context.');
+  Result := FContext;
+end;
 
 const
   MCP_TOOL_NAME_MAX_LEN = 128;

@@ -71,7 +71,8 @@ implementation
 uses
   System.SysUtils,
   MVCFramework.MCP.Types,
-  MVCFramework.MCP.Server;
+  MVCFramework.MCP.Server,
+  MCPTestToolsU;
 
 { TTestResources }
 
@@ -98,12 +99,8 @@ begin
 end;
 
 function TTestResources.GetCaller(const URI: string): TMCPResourceResult;
-const
-  TRANSPORT: array [TMCPTransportKind] of string = ('http', 'stdio');
 begin
-  Result := TMCPResourceResult.Text(URI,
-    TRANSPORT[Caller.Transport] + '|' + Caller.UserName + '|' + string.Join(',', Caller.Roles),
-    'text/plain');
+  Result := TMCPResourceResult.Text(URI, CallerText(Self), 'text/plain');
 end;
 
 function TTestResources.GetUser(const URI, id: string): TMCPResourceResult;

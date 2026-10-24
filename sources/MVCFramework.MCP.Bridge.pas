@@ -723,7 +723,7 @@ begin
 
   LSB := TStringBuilder.Create;
   try
-    LSB.AppendLine('// *** GENERATED ' + LDate + ' — REVIEW AND CURATE BEFORE PRODUCTION USE ***');
+    LSB.AppendLine('// *** GENERATED ' + LDate + ' - REVIEW AND CURATE BEFORE PRODUCTION USE ***');
     LSB.AppendLine('// Source: ' + AControllerClassName);
     LSB.AppendLine('// Generator: MVCFramework.MCP.Bridge / GenerateProviderUnit');
     LSB.AppendLine('');
@@ -1029,7 +1029,7 @@ begin
 
     Self.AddSummaryLine(Format('MCP bridge: %d action(s) exposed, %d dropped', [LExposed, LDropped]));
     if not Self.ServerName.Contains('[bootstrap proxy') then
-      Self.ServerName := Self.ServerName + ' [bootstrap proxy — not for production]';
+      Self.ServerName := Self.ServerName + ' [bootstrap proxy - not for production]';
   finally
     TMonitor.Exit(Self);
   end;

@@ -31,6 +31,9 @@ uses
   MVCFramework.MCP.Types,
   MVCFramework.MCP.Attributes;
 
+// transport|user|roles of the request, for the whoami tool, resource and prompt.
+function CallerText(AProvider: TMCPProviderBase): string;
+
 type
   { Tools returning TextContent }
   TTextTools = class(TMCPToolProvider)
@@ -347,12 +350,24 @@ begin
   end;
 end;
 
-function TSerializationTools.WhoAmI: TMCPToolResult;
+function CallerText(AProvider: TMCPProviderBase): string;
 const
   TRANSPORT: array [TMCPTransportKind] of string = ('http', 'stdio');
+var
+  LUser: string;
+  LRoles: TArray<string>;
 begin
-  Result := TMCPToolResult.Text(
-    TRANSPORT[Caller.Transport] + '|' + Caller.UserName + '|' + string.Join(',', Caller.Roles));
+  if AProvider.HasContext and AProvider.Context.LoggedUserExists then
+  begin
+    LUser := AProvider.Context.LoggedUser.UserName;
+    LRoles := AProvider.Context.LoggedUser.Roles.ToArray;
+  end;
+  Result := TRANSPORT[AProvider.Transport] + '|' + LUser + '|' + string.Join(',', LRoles);
+end;
+
+function TSerializationTools.WhoAmI: TMCPToolResult;
+begin
+  Result := TMCPToolResult.Text(CallerText(Self));
 end;
 
 function TSerializationTools.GetDataSetTable: TMCPToolResult;

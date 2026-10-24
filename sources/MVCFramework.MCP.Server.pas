@@ -124,6 +124,9 @@ type
   private
     FServerName: string;
     FServerVersion: string;
+    { True once the application assigns them: the defaults are reported, an explicit value is not }
+    FServerNameAssigned: Boolean;
+    FServerVersionAssigned: Boolean;
     FServerInstructions: string;
     FSessionManager: IMCPSessionManager;
     FTools: TObjectDictionary<string, TMCPToolInfo>;
@@ -134,10 +137,12 @@ type
     FSummaryWritten: Boolean;
     FSummaryExtra: TArray<string>;
     FSummaryWarnings: TArray<string>;
-    FGuardInstalled: Boolean;
+    FAllowedOrigins: TArray<string>;
     FListCacheTTLms: Integer;
 
     procedure AddSummaryWarning(const AText: string);
+    procedure SetServerName(const AValue: string);
+    procedure SetServerVersion(const AValue: string);
     procedure CheckToolName(const AName: string);
     procedure ScanToolProvider(AProviderClass: TMCPToolProviderClass);
     procedure ScanResourceProvider(AProviderClass: TMCPResourceProviderClass);
@@ -176,12 +181,15 @@ type
     { Creates a published endpoint for use with TMVCEngine.PublishObject }
     function CreatePublishedEndpoint: TObject;
 
-    { True once an MCPGuard has been built in this process. From then on the
-      endpoint refuses (403) any request that did not pass through the guard,
-      so a guard whose path does not match the routed one fails closed. }
-    property GuardInstalled: Boolean read FGuardInstalled write FGuardInstalled;
-    property ServerName: string read FServerName write FServerName;
-    property ServerVersion: string read FServerVersion write FServerVersion;
+    { Origins a request may carry (case-insensitive, exact). The protocol asks
+      the server to validate Origin: a request with an Origin that is not
+      listed gets 403. A request with none (native clients) passes. Default:
+      no origin allowed. }
+    property AllowedOrigins: TArray<string> read FAllowedOrigins write FAllowedOrigins;
+    property ServerName: string read FServerName write SetServerName;
+    property ServerVersion: string read FServerVersion write SetServerVersion;
+    property ServerNameAssigned: Boolean read FServerNameAssigned;
+    property ServerVersionAssigned: Boolean read FServerVersionAssigned;
     property ServerInstructions: string read FServerInstructions write FServerInstructions;
     { Modern era: how long a client may keep tools/list, prompts/list,
       resources/list and server/discover (ttlMs). The registry is fixed once the
@@ -207,6 +215,7 @@ type
     FSessionId: string;
     FHandler: TMCPRequestHandler;
     FRefusedStatus: Integer;
+    FRefusedReason: string;
     { Modern era: the protocol error found before routing, answered in
       OnAfterCallHook; the method that was asked (with its slash). }
     FProtoError: Boolean;
@@ -217,6 +226,8 @@ type
     FMcpMethod: string;
     procedure ValidateModernHeaders(const AContext: TWebContext;
       const AMethod: string; AParams: TJDOJsonObject);
+    procedure RouteToAnswered(const JSON: TJDOJsonObject);
+    procedure LogAnswered;
   public
     constructor Create(AServer: TMCPServer);
     destructor Destroy; override;
@@ -247,6 +258,14 @@ type
     function PromptsGet(const Name: string;
       [MVCJSONRPCOptional] const Arguments: TJDOJsonObject;
       [MVCJSONRPCRestParams] const ExtraParams: TJDOJsonArray): TJDOJsonObject;
+
+    { Where OnBeforeRoutingHook sends a request it has already answered (refused,
+      or a protocol error): the publisher finds a method and logs no "method not
+      found". Called by a client directly they are an unknown method, like any other. }
+    [MVCJSONRPCAllowGET]
+    function MCPAnswered: TJDOJsonObject;
+    [MVCJSONRPCAllowGET]
+    procedure MCPAnsweredNotification;
   end;
 
   { -----------------------------------------------------------------------
@@ -267,33 +286,25 @@ implementation
 uses
   System.Generics.Defaults, System.NetEncoding, MVCFramework.Logger;
 
-{ 0 when the request may be served; 403 when a guard is installed and this
-  request never went through it; 401 when it did, the guard left
-  authentication to the application, and no valid user is logged in. }
-function MCPRefusalStatus(const AContext: TWebContext): Integer;
+{ 0 when the request may be served; 403 when it carries an Origin that is
+  not allowed (the protocol asks the server to validate it); 405 when it is
+  not a POST (the JSON-RPC messages of the Streamable HTTP transport). }
+function MCPEndpointRefusal(const AContext: TWebContext; AVerbs: TMVCHTTPMethods): Integer;
 var
-  LMark, LPath: string;
-  I: Integer;
+  LOrigin, LAllowed: string;
+  LOriginOk: Boolean;
 begin
-  Result := 0;
-  if not TMCPServer.Instance.GuardInstalled then
-    Exit;
-  if not AContext.Data.TryGetValue(MCP_GUARD_MARK, LMark) then
-  begin
-    // The path is the client's: no control characters in the log line.
-    LPath := Copy(AContext.Request.PathInfo, 1, 200);
-    for I := 1 to Length(LPath) do
-      if LPath[I] < ' ' then
-        LPath[I] := '?';
-    LogW('MCP: request to ' + LPath + ' was not vetted by MCPGuard - check that ' +
-      'the guard''s EndpointPath is the full routed path (engine path prefix included)');
+  LOrigin := AContext.Request.Headers['Origin'].Trim;
+  LOriginOk := LOrigin.IsEmpty;
+  for LAllowed in TMCPServer.Instance.AllowedOrigins do
+    if SameText(LOrigin, LAllowed.Trim) then
+      LOriginOk := True;
+  if not LOriginOk then
     Exit(HTTP_STATUS.Forbidden);
-  end;
-  // Not LoggedUser.IsValid: it also needs LoggedSince, which the JWT middleware
-  // takes from the optional iat claim.
-  if (LMark = MCP_GUARD_VETTED_AUTH_ELSEWHERE) and
-     not (AContext.LoggedUserExists and not AContext.LoggedUser.UserName.IsEmpty) then
-    Result := HTTP_STATUS.Unauthorized;
+  if AContext.Request.HTTPMethod in AVerbs then
+    Result := 0
+  else
+    Result := HTTP_STATUS.MethodNotAllowed;
 end;
 
 { TMCPToolInfo }
@@ -313,6 +324,18 @@ end;
 { =========================================================================
   TMCPServer - Registry
   ========================================================================= }
+
+procedure TMCPServer.SetServerName(const AValue: string);
+begin
+  FServerName := AValue;
+  FServerNameAssigned := True;
+end;
+
+procedure TMCPServer.SetServerVersion(const AValue: string);
+begin
+  FServerVersion := AValue;
+  FServerVersionAssigned := True;
+end;
 
 constructor TMCPServer.Create(ASessionManager: IMCPSessionManager);
 begin
@@ -925,32 +948,23 @@ end;
 
 { --- Hooks --- }
 
-function CallerFromContext(const AContext: TWebContext): TMCPCaller;
-begin
-  Result := Default(TMCPCaller);
-  Result.Transport := TMCPTransportKind.Http;
-  // UserName, not IsValid: IsValid also needs LoggedSince (the optional iat claim).
-  if AContext.LoggedUserExists and not AContext.LoggedUser.UserName.IsEmpty then
-  begin
-    Result.UserName := AContext.LoggedUser.UserName;
-    Result.Roles := AContext.LoggedUser.Roles.ToArray;
-  end;
-end;
-
 procedure TMCPEndpoint.OnBeforeRoutingHook(const Context: TWebContext; const JSON: TJDOJsonObject);
 var
   LMethod: string;
   LParams: TJDOJsonObject;
 begin
-  { Fail closed: a guard is installed but this request never went through it
-    (403), or the guard left authentication to the application and nobody
-    authenticated the request (401). Nothing is looked up or dispatched; the
-    method is replaced by one that does not exist and OnAfterCallHook turns
-    the outcome into the refusal. }
-  FRefusedStatus := MCPRefusalStatus(Context);
+  { Protocol rules, always on: Origin and verb. Nothing is looked up or
+    dispatched; the method is replaced by one that does not exist and
+    OnAfterCallHook turns the outcome into the refusal. }
+  FRefusedStatus := MCPEndpointRefusal(Context, [httpPOST]);
   if FRefusedStatus <> 0 then
   begin
-    JSON.S[JSONRPC_METHOD] := '__mcp_request_not_vetted_by_guard__';
+    if FRefusedStatus = HTTP_STATUS.Forbidden then
+      FRefusedReason := Format('Origin "%s" is not in AllowedOrigins',
+        [Context.Request.Headers['Origin'].Trim])
+    else
+      FRefusedReason := Format('verb %s is not allowed', [Context.Request.HTTPMethodAsString]);
+    RouteToAnswered(JSON);
     Exit;
   end;
 
@@ -970,7 +984,8 @@ begin
     after initialize. }
   FSessionId := Context.Request.Headers[MCP_SESSION_HEADER];
   FHandler.SessionId := FSessionId;
-  FHandler.Caller := CallerFromContext(Context);
+  FHandler.Context := Context;
+  FHandler.Transport := TMCPTransportKind.Http;
 
   { Modern request (2026-07-28): no session, version and capabilities in
     params._meta, mirrored in the MCP-Protocol-Version / Mcp-Method / Mcp-Name
@@ -996,7 +1011,7 @@ begin
       FProtoMessage := E.Message;
       if E.Data <> nil then
         FProtoData := TJDOJsonObject.Parse(E.Data.ToJSON(False)) as TJDOJsonObject;
-      JSON.S[JSONRPC_METHOD] := '__mcp_protocol_error__';
+      RouteToAnswered(JSON);
       Exit;
     end;
   end;
@@ -1009,6 +1024,37 @@ begin
     FHandler.SessionId := '';
     LParams.Remove('_meta');
   end;
+end;
+
+procedure TMCPEndpoint.RouteToAnswered(const JSON: TJDOJsonObject);
+begin
+  { a notification has no id and must reach a procedure, a request a function }
+  if JSON.Contains(JSONRPC_ID) then
+    JSON.S[JSONRPC_METHOD] := 'MCPAnswered'
+  else
+    JSON.S[JSONRPC_METHOD] := 'MCPAnsweredNotification';
+  JSON.Remove('params');
+end;
+
+procedure TMCPEndpoint.LogAnswered;
+begin
+  if FRefusedStatus <> 0 then
+    LogW(Format('MCP: request refused with %d: %s', [FRefusedStatus, FRefusedReason]))
+  else if FProtoError then
+    LogW(Format('MCP: protocol error %d (HTTP %d): %s', [FProtoCode, FProtoStatus, FProtoMessage]))
+  else
+    raise EMVCJSONRPCMethodNotFound.Create('MCPAnswered');
+end;
+
+function TMCPEndpoint.MCPAnswered: TJDOJsonObject;
+begin
+  LogAnswered;
+  Result := TJDOJsonObject.Create; // replaced by OnAfterCallHook
+end;
+
+procedure TMCPEndpoint.MCPAnsweredNotification;
+begin
+  LogAnswered;
 end;
 
 { Spec 2026-07-28, Streamable HTTP, "Server Validation": the headers that
@@ -1062,40 +1108,52 @@ begin
 end;
 
 procedure TMCPEndpoint.OnAfterCallHook(const Context: TWebContext; const JSONResponse: TJDOJsonObject);
+var
+  LBody: TJDOJsonObject;
 begin
-  if FRefusedStatus <> 0 then
+  if (FRefusedStatus <> 0) or FProtoError then
   begin
-    Context.Response.StatusCode := FRefusedStatus;
-    if FRefusedStatus = HTTP_STATUS.Unauthorized then
-      Context.Response.SetCustomHeader('WWW-Authenticate', 'Bearer');
+    { A notification has no response object: the error body is written here }
     if Assigned(JSONResponse) then
-    begin
-      JSONResponse.Clear;
-      JSONResponse.S['jsonrpc'] := '2.0';
-      JSONResponse.O['error'].I['code'] := -32600;
-      if FRefusedStatus = HTTP_STATUS.Unauthorized then
-        JSONResponse.O['error'].S['message'] := 'Unauthorized'
+      LBody := JSONResponse
+    else
+      LBody := TJDOJsonObject.Create;
+    try
+      if FRefusedStatus <> 0 then
+      begin
+        Context.Response.StatusCode := FRefusedStatus;
+        if FRefusedStatus = HTTP_STATUS.MethodNotAllowed then
+          Context.Response.SetCustomHeader('Allow', 'POST, DELETE');
+        LBody.Clear;
+        LBody.S['jsonrpc'] := '2.0';
+        LBody.O['error'].I['code'] := -32600;
+        if FRefusedStatus = HTTP_STATUS.MethodNotAllowed then
+          LBody.O['error'].S['message'] := 'Method Not Allowed'
+        else
+          LBody.O['error'].S['message'] := 'Forbidden';
+      end
       else
-        JSONResponse.O['error'].S['message'] := 'Forbidden';
-    end;
-    Exit;
-  end;
-
-  if FProtoError then
-  begin
-    if FProtoStatus <> 0 then
-      Context.Response.StatusCode := FProtoStatus;
-    if Assigned(JSONResponse) then
-    begin
-      { Keep the id the dispatcher copied from the request. }
-      JSONResponse.Remove('result');
-      JSONResponse.Remove('error');
-      JSONResponse.S['jsonrpc'] := '2.0';
-      JSONResponse.O['error'].I['code'] := FProtoCode;
-      JSONResponse.O['error'].S['message'] := FProtoMessage;
-      if FProtoData <> nil then
-        JSONResponse.O['error'].O['data'] :=
-          TJDOJsonObject.Parse(FProtoData.ToJSON(False)) as TJDOJsonObject;
+      begin
+        if FProtoStatus <> 0 then
+          Context.Response.StatusCode := FProtoStatus;
+        { Keep the id the dispatcher copied from the request. }
+        LBody.Remove('result');
+        LBody.Remove('error');
+        LBody.S['jsonrpc'] := '2.0';
+        LBody.O['error'].I['code'] := FProtoCode;
+        LBody.O['error'].S['message'] := FProtoMessage;
+        if FProtoData <> nil then
+          LBody.O['error'].O['data'] :=
+            TJDOJsonObject.Parse(FProtoData.ToJSON(False)) as TJDOJsonObject;
+      end;
+      if LBody <> JSONResponse then
+      begin
+        Context.Response.ContentType := TMVCMediaType.APPLICATION_JSON;
+        Context.Response.Content := LBody.ToJSON;
+      end;
+    finally
+      if LBody <> JSONResponse then
+        LBody.Free;
     end;
     Exit;
   end;
@@ -1247,11 +1305,9 @@ var
   LErr: TJDOJsonObject;
   LStatus: Integer;
 begin
-  LStatus := MCPRefusalStatus(Context);
+  LStatus := MCPEndpointRefusal(Context, [httpDELETE]);
   if LStatus <> 0 then
   begin
-    if LStatus = HTTP_STATUS.Unauthorized then
-      Context.Response.SetCustomHeader('WWW-Authenticate', 'Bearer');
     ResponseStatus(LStatus);
     Exit;
   end;

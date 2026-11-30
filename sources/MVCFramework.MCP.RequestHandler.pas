@@ -191,7 +191,9 @@ function TMCPRequestHandler.ListCacheScope: string;
 begin
   { What a list contains may depend on who asks (an authenticated caller):
     shared caches must not keep it. }
-  if not (Assigned(FContext) and FContext.LoggedUserExists and
+  if Assigned(TMCPServer(FServer).ToolFilter) then
+    Result := 'private'
+  else if not (Assigned(FContext) and FContext.LoggedUserExists and
      not FContext.LoggedUser.UserName.IsEmpty) then
     Result := 'public'
   else
@@ -459,6 +461,9 @@ begin
     end));
   for LToolInfo in LTools do
   begin
+    { Per-caller visibility (RBAC/multi-tenant), see TMCPServer.ToolFilter. }
+    if Assigned(LServer.ToolFilter) and not LServer.ToolFilter(LToolInfo) then
+      Continue;
     LToolObj := LToolsArray.AddObject;
     LToolObj.S['name'] := LToolInfo.Name;
     if not LToolInfo.Title.IsEmpty then

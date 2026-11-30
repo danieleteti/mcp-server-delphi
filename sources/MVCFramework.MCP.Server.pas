@@ -65,6 +65,12 @@ type
     destructor Destroy; override;
   end;
 
+  { Optional per-request tool visibility filter. Return False to hide a tool
+    from tools/list; enforcement on tools/call stays with the host (e.g. the
+    provider constructor can raise). Assigned on TMCPServer.ToolFilter; nil
+    (default) lists every registered tool. }
+  TMCPToolFilterProc = reference to function(const AToolInfo: TMCPToolInfo): Boolean;
+
   (* Cached resource descriptor.
      A resource is either:
      - STATIC: URI is a fixed string, IsTemplate=False. Listed in resources/list.
@@ -134,6 +140,7 @@ type
     FPrompts: TObjectDictionary<string, TMCPPromptInfo>;
     FRttiContext: TRttiContext;
     FDynamicProviders: TObjectList<TMCPToolProvider>;
+    FToolFilter: TMCPToolFilterProc;
     FSummaryWritten: Boolean;
     FSummaryExtra: TArray<string>;
     FSummaryWarnings: TArray<string>;
@@ -201,6 +208,11 @@ type
     property Prompts: TObjectDictionary<string, TMCPPromptInfo> read FPrompts;
     { Read-only access to dynamic providers — used by TMCPBridgeCodeGen. }
     property DynamicProviders: TObjectList<TMCPToolProvider> read FDynamicProviders;
+    { Optional visibility filter applied by tools/list, called once per tool
+      in the thread of the request (per-caller / RBAC discovery). Nil (default)
+      lists every registered tool. When set, tools/list is marked
+      cacheScope "private". }
+    property ToolFilter: TMCPToolFilterProc read FToolFilter write FToolFilter;
   end;
 
   { -----------------------------------------------------------------------

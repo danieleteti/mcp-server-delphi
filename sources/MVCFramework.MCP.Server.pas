@@ -244,17 +244,17 @@ type
       [MVCJSONRPCOptional] const ClientInfo: TJDOJsonObject;
       [MVCJSONRPCRestParams] const ExtraParams: TJDOJsonArray): TJDOJsonObject;
     procedure NotificationsInitialized;
-    function Ping: TJDOJsonObject;
-    function ServerDiscover: TJDOJsonObject;
-    function ToolsList: TJDOJsonObject;
+    function Ping([MVCJSONRPCRestParams] const ExtraParams: TJDOJsonArray): TJDOJsonObject;
+    function ServerDiscover([MVCJSONRPCRestParams] const ExtraParams: TJDOJsonArray): TJDOJsonObject;
+    function ToolsList([MVCJSONRPCRestParams] const ExtraParams: TJDOJsonArray): TJDOJsonObject;
     function ToolsCall(const Name: string;
       [MVCJSONRPCOptional] const Arguments: TJDOJsonObject;
       [MVCJSONRPCRestParams] const ExtraParams: TJDOJsonArray): TJDOJsonObject;
-    function ResourcesList: TJDOJsonObject;
-    function ResourcesTemplatesList: TJDOJsonObject;
+    function ResourcesList([MVCJSONRPCRestParams] const ExtraParams: TJDOJsonArray): TJDOJsonObject;
+    function ResourcesTemplatesList([MVCJSONRPCRestParams] const ExtraParams: TJDOJsonArray): TJDOJsonObject;
     function ResourcesRead(const URI: string;
       [MVCJSONRPCRestParams] const ExtraParams: TJDOJsonArray): TJDOJsonObject;
-    function PromptsList: TJDOJsonObject;
+    function PromptsList([MVCJSONRPCRestParams] const ExtraParams: TJDOJsonArray): TJDOJsonObject;
     function PromptsGet(const Name: string;
       [MVCJSONRPCOptional] const Arguments: TJDOJsonObject;
       [MVCJSONRPCRestParams] const ExtraParams: TJDOJsonArray): TJDOJsonObject;
@@ -1209,17 +1209,17 @@ begin
   FHandler.DoNotificationsInitialized;
 end;
 
-function TMCPEndpoint.Ping: TJDOJsonObject;
+function TMCPEndpoint.Ping(const ExtraParams: TJDOJsonArray): TJDOJsonObject;
 begin
   Result := FHandler.DoPing;
 end;
 
-function TMCPEndpoint.ServerDiscover: TJDOJsonObject;
+function TMCPEndpoint.ServerDiscover(const ExtraParams: TJDOJsonArray): TJDOJsonObject;
 begin
   Result := FHandler.DoServerDiscover;
 end;
 
-function TMCPEndpoint.ToolsList: TJDOJsonObject;
+function TMCPEndpoint.ToolsList(const ExtraParams: TJDOJsonArray): TJDOJsonObject;
 begin
   Result := FHandler.DoToolsList;
 end;
@@ -1246,12 +1246,12 @@ begin
   end;
 end;
 
-function TMCPEndpoint.ResourcesList: TJDOJsonObject;
+function TMCPEndpoint.ResourcesList(const ExtraParams: TJDOJsonArray): TJDOJsonObject;
 begin
   Result := FHandler.DoResourcesList;
 end;
 
-function TMCPEndpoint.ResourcesTemplatesList: TJDOJsonObject;
+function TMCPEndpoint.ResourcesTemplatesList(const ExtraParams: TJDOJsonArray): TJDOJsonObject;
 begin
   Result := FHandler.DoResourcesTemplatesList;
 end;
@@ -1275,7 +1275,7 @@ begin
   end;
 end;
 
-function TMCPEndpoint.PromptsList: TJDOJsonObject;
+function TMCPEndpoint.PromptsList(const ExtraParams: TJDOJsonArray): TJDOJsonObject;
 begin
   Result := FHandler.DoPromptsList;
 end;

@@ -21,6 +21,7 @@ import argparse
 import base64
 import json
 import os
+import socket
 import subprocess
 import sys
 import threading
@@ -187,18 +188,70 @@ def b64(data: dict) -> str:
 # Server and MCP helpers
 # --------------------------------------------------------------------------
 
+def kill_with_this_process(proc: subprocess.Popen):
+    """Windows: puts proc in a job object that kills it when this process ends,
+    even when it is killed outright, so no test server outlives the suite. The
+    handle stays open until then on purpose."""
+    if os.name != "nt":
+        return
+    import ctypes
+    from ctypes import wintypes
+
+    class BasicLimits(ctypes.Structure):
+        _fields_ = [("PerProcessUserTimeLimit", ctypes.c_int64), ("PerJobUserTimeLimit", ctypes.c_int64),
+                    ("LimitFlags", wintypes.DWORD), ("MinimumWorkingSetSize", ctypes.c_size_t),
+                    ("MaximumWorkingSetSize", ctypes.c_size_t), ("ActiveProcessLimit", wintypes.DWORD),
+                    ("Affinity", ctypes.c_size_t), ("PriorityClass", wintypes.DWORD),
+                    ("SchedulingClass", wintypes.DWORD)]
+
+    class ExtendedLimits(ctypes.Structure):
+        _fields_ = [("BasicLimitInformation", BasicLimits), ("IoInfo", ctypes.c_uint64 * 6),
+                    ("ProcessMemoryLimit", ctypes.c_size_t), ("JobMemoryLimit", ctypes.c_size_t),
+                    ("PeakProcessMemoryUsed", ctypes.c_size_t), ("PeakJobMemoryUsed", ctypes.c_size_t)]
+
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.CreateJobObjectW.restype = wintypes.HANDLE
+    k32.SetInformationJobObject.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
+    k32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+    job = k32.CreateJobObjectW(None, None)
+    limits = ExtendedLimits()
+    limits.BasicLimitInformation.LimitFlags = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+    if not (job and k32.SetInformationJobObject(job, 9, ctypes.byref(limits), ctypes.sizeof(limits))
+            and k32.AssignProcessToJobObject(job, int(proc._handle))):
+        raise OSError(ctypes.get_last_error(), "cannot tie the test server to the suite (job object)")
+    _jobs.append(job)
+
+
+_jobs = []
+
+
+def port_in_use(port: int) -> bool:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.settimeout(1)
+        return s.connect_ex(("127.0.0.1", port)) == 0
+
+
 class Server:
     def __init__(self, exe: str, *flags: str):
         self.cmd = [exe, "--transport", "http", "--port", str(PORT),
                     "--oauth-resource", resource(), *flags]
 
     def __enter__(self):
+        if port_in_use(PORT):
+            # never run the cases against a server that is not the one started here
+            raise RuntimeError(f"port {PORT} is already in use (a test server left by a killed run?): "
+                               "stop that process and run again")
         env = dict(os.environ)
         if SCHEME == "https":
             env.update({"https.enabled": "true", "https.cert.cacert": os.path.abspath(CERT),
                         "https.cert.privkey": os.path.abspath(KEY)})
         self.proc = subprocess.Popen(self.cmd, cwd=os.path.dirname(self.cmd[0]), env=env,
                                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            kill_with_this_process(self.proc)
+        except OSError:
+            self.proc.kill()
+            raise
         deadline = time.time() + 30
         while time.time() < deadline:
             if self.proc.poll() is not None:

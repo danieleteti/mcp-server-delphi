@@ -12,6 +12,12 @@ rem   6. Run the Delphi TMCPOpenAIAgent compliance suite (with its own
 rem      embedded fake LLM on port 9091)
 rem   7. Stop the test MCP server
 rem
+rem The authorization suites start their own server: test_mcp_oauth.py with a
+rem fake IdP in-process, test_mcp_oauth_idp.py with a real OIDC provider in
+rem Docker (skipped when Docker is not running), test_mcp_oauth_keycloak.py
+rem with Keycloak in Docker only when MCP_TEST_KEYCLOAK=1 (slower). The IdP
+rem containers are pinned by digest, bound to 127.0.0.1 and always removed.
+rem
 rem Exit code: 0 if every suite passes, otherwise the first failed exit
 rem code propagates.
 rem ----------------------------------------------------------------------
@@ -74,6 +80,24 @@ SET PY_OAUTH_EXIT=%ERRORLEVEL%
 python "%TESTS_DIR%test_mcp_oauth.py" --https
 SET PY_OAUTH_TLS_EXIT=%ERRORLEVEL%
 
+echo [oauth-idp] MCP Authorization against a real OIDC provider in Docker (mock-oauth2-server), HTTP and HTTPS...
+set PY_IDP_EXIT=skipped (no Docker)
+set PY_IDP_TLS_EXIT=skipped (no Docker)
+docker info >nul 2>&1
+if errorlevel 1 goto idp_done
+python "%TESTS_DIR%test_mcp_oauth_idp.py" --require-docker
+SET PY_IDP_EXIT=%ERRORLEVEL%
+python "%TESTS_DIR%test_mcp_oauth_idp.py" --require-docker --https
+SET PY_IDP_TLS_EXIT=%ERRORLEVEL%
+:idp_done
+
+set PY_KC_EXIT=skipped (set MCP_TEST_KEYCLOAK=1)
+if not "%MCP_TEST_KEYCLOAK%"=="1" goto kc_done
+echo [oauth-keycloak] MCP Authorization against Keycloak in Docker, HTTPS...
+python "%TESTS_DIR%test_mcp_oauth_keycloak.py" --require-docker
+SET PY_KC_EXIT=%ERRORLEVEL%
+:kc_done
+
 echo.
 echo [4/6] Delphi TMCPClient compliance suite (HTTP)...
 "%TESTS_DIR%clientproject\bin\MCPClientTest.exe" --url %MCP_URL%
@@ -113,6 +137,9 @@ echo Python suite (stdio)        : exit %PY_STDIO_EXIT%
 echo Python suite (security)     : exit %PY_SEC_EXIT%
 echo OAuth suite (HTTP)          : exit %PY_OAUTH_EXIT%
 echo OAuth suite (HTTPS)         : exit %PY_OAUTH_TLS_EXIT%
+echo OAuth real IdP (HTTP)      : exit %PY_IDP_EXIT%
+echo OAuth real IdP (HTTPS)     : exit %PY_IDP_TLS_EXIT%
+echo OAuth Keycloak (HTTPS)      : exit %PY_KC_EXIT%
 echo TMCPClient suite (HTTP)     : exit %CLIENT_HTTP_EXIT%
 echo TMCPClient suite (stdio)    : exit %CLIENT_STDIO_EXIT%
 echo TMCPOpenAIAgent suite       : exit %AGENT_EXIT%
@@ -128,6 +155,9 @@ if not "%PY_STDIO_EXIT%"=="0"    exit /b %PY_STDIO_EXIT%
 if not "%PY_SEC_EXIT%"=="0"      exit /b %PY_SEC_EXIT%
 if not "%PY_OAUTH_EXIT%"=="0"    exit /b %PY_OAUTH_EXIT%
 if not "%PY_OAUTH_TLS_EXIT%"=="0" exit /b %PY_OAUTH_TLS_EXIT%
+if not "%PY_IDP_EXIT:~0,7%"=="skipped" if not "%PY_IDP_EXIT%"=="0" exit /b %PY_IDP_EXIT%
+if not "%PY_IDP_TLS_EXIT:~0,7%"=="skipped" if not "%PY_IDP_TLS_EXIT%"=="0" exit /b %PY_IDP_TLS_EXIT%
+if not "%PY_KC_EXIT:~0,7%"=="skipped" if not "%PY_KC_EXIT%"=="0" exit /b %PY_KC_EXIT%
 if not "%CLIENT_HTTP_EXIT%"=="0" exit /b %CLIENT_HTTP_EXIT%
 if not "%CLIENT_STDIO_EXIT%"=="0" exit /b %CLIENT_STDIO_EXIT%
 if not "%AGENT_EXIT%"=="0"       exit /b %AGENT_EXIT%

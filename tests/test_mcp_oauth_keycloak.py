@@ -1,21 +1,24 @@
-"""MCP Authorization against a real Keycloak (manual: needs Docker).
+"""MCP Authorization against a real Keycloak in Docker (optional: slower).
 
-    docker run -d --name mcp-keycloak -p 8180:8080 ^
-      -e KC_BOOTSTRAP_ADMIN_USERNAME=admin -e KC_BOOTSTRAP_ADMIN_PASSWORD=admin ^
-      quay.io/keycloak/keycloak:26.7 start-dev --features=resource-indicators
-    python tests/test_mcp_oauth_keycloak.py
-    docker rm -f mcp-keycloak
+    python tests/test_mcp_oauth_keycloak.py [--http] [--require-docker]
 
-The script creates the realm `mcp` (user alice/wonderland, role operator, the
-resource-server client `mcp-server` and the public client `mcp-client`), then
-walks the flow of a standard MCP client against the test server over HTTPS:
-401 -> resource_metadata -> Protected Resource Metadata -> authorization
-server metadata (MCP order) -> authorization code with PKCE S256 and
-`resource` -> login -> token with `resource` -> tools. It does it with the
-JWT validator (JWKS). Keycloak answers introspection only to a client in the
+Starts Keycloak 26.7 (pinned by digest, on a free 127.0.0.1 port, see
+idp_docker.py) with --features=resource-indicators and imports the realm `mcp`
+from a file written for this run (user alice with a random password, role
+operator, the resource-server client `mcp-server` with a random secret and
+`resource_url` = the MCP server, the public client `mcp-client`). No admin user
+is created. Then it walks the flow of a standard MCP client against the test
+server over HTTPS: 401 -> resource_metadata -> Protected Resource Metadata ->
+authorization server metadata (MCP order) -> authorization code with PKCE S256
+and `resource` -> login -> token with `resource` -> tools, with the JWT
+validator (JWKS). Keycloak answers introspection only to a client in the
 token's aud, so a resource-bound token is reported inactive there: the
 introspection step checks that the server then refuses it.
+
+Without Docker the suite is skipped (exit 0) unless --require-docker is given.
+The first run pulls the image (about 400 MB); Keycloak starts in 15-30 s.
 """
+import argparse
 import base64
 import hashlib
 import html
@@ -23,38 +26,30 @@ import json
 import os
 import re
 import secrets
+import shutil
 import sys
+import tempfile
 import urllib.parse
 
 import requests
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import idp_docker as D  # noqa: E402
 import test_mcp_oauth as T  # noqa: E402
 
-KC = os.environ.get("KEYCLOAK_URL", "http://localhost:8180")
 REALM = "mcp"
-ISSUER = f"{KC}/realms/{REALM}"
-REDIRECT = "http://localhost:53682/callback"
-RS_SECRET = "rs-secret-" + secrets.token_hex(8)
+REDIRECT = "http://127.0.0.1:53682/callback"
+RS_SECRET = "rs-" + secrets.token_urlsafe(24)
+ALICE_PASSWORD = secrets.token_urlsafe(16)
 
 
-def admin_token() -> str:
-    resp = requests.post(f"{KC}/realms/master/protocol/openid-connect/token",
-                         data={"grant_type": "password", "client_id": "admin-cli",
-                               "username": "admin", "password": "admin"}, timeout=10)
-    resp.raise_for_status()
-    return resp.json()["access_token"]
-
-
-def setup_realm(resource: str):
-    h = {"Authorization": "Bearer " + admin_token()}
-    requests.delete(f"{KC}/admin/realms/{REALM}", headers=h, timeout=10)
-    requests.post(f"{KC}/admin/realms", headers=h, timeout=30, json={
+def realm(resource: str) -> dict:
+    return {
         "realm": REALM, "enabled": True,
         "roles": {"realm": [{"name": "operator"}]},
         "users": [{"username": "alice", "enabled": True, "email": "alice@example.com", "emailVerified": True,
                    "firstName": "Alice", "lastName": "Liddell",
-                   "credentials": [{"type": "password", "value": "wonderland", "temporary": False}],
+                   "credentials": [{"type": "password", "value": ALICE_PASSWORD, "temporary": False}],
                    "realmRoles": ["operator", "default-roles-mcp"]}],
         "clients": [
             {"clientId": "mcp-server", "enabled": True, "publicClient": False, "secret": RS_SECRET,
@@ -69,7 +64,7 @@ def setup_realm(resource: str):
                                   "config": {"included.client.audience": "mcp-server",
                                              "access.token.claim": "true", "id.token.claim": "false"}}]},
         ],
-    }).raise_for_status()
+    }
 
 
 def discover(issuer: str) -> dict:
@@ -101,7 +96,7 @@ def login_and_get_token(meta: dict, resource: str, send_resource: bool = True) -
     form = re.search(r'<form[^>]*id="kc-form-login"[^>]*action="([^"]+)"', page.text)
     if not form:
         raise RuntimeError(f"no login form (HTTP {page.status_code}): {page.text[:300]}")
-    resp = browser.post(html.unescape(form.group(1)), data={"username": "alice", "password": "wonderland"},
+    resp = browser.post(html.unescape(form.group(1)), data={"username": "alice", "password": ALICE_PASSWORD},
                         allow_redirects=False, timeout=10)
     location = resp.headers.get("Location", "")
     query = urllib.parse.parse_qs(urllib.parse.urlsplit(location).query)
@@ -122,17 +117,12 @@ def claims(token: str) -> dict:
     return json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
 
 
-def main():
-    T.SCHEME = "https"
-    T.PORT = int(os.environ.get("MCP_PORT", "8443"))
-    exe = os.path.abspath(T.DEFAULT_EXE)
+def run(exe: str, r: T.Result, kc_url: str):
     resource = T.resource()
-    r = T.Result()
-    print(f"Keycloak {KC}, MCP server {resource}")
-    setup_realm(resource)
+    issuer = f"{kc_url}/realms/{REALM}"
 
     print("\n--- A standard MCP client, step by step (JWT validator) ---")
-    with T.Server(exe, "--oauth-issuer", ISSUER, "--oauth-roles-claim", "realm_access.roles",
+    with T.Server(exe, "--oauth-issuer", issuer, "--oauth-roles-claim", "realm_access.roles",
                   "--oauth-user-claim", "preferred_username"):
         resp = T.rpc("ping")
         ch = T.challenge(resp)
@@ -140,7 +130,7 @@ def main():
                 f"HTTP {resp.status_code} {ch}")
         prm = requests.get(ch["resource_metadata"], timeout=10, verify=T.verify()).json()
         r.check("2. metadata: resource and the Keycloak issuer",
-                prm.get("resource") == resource and prm.get("authorization_servers") == [ISSUER], str(prm))
+                prm.get("resource") == resource and prm.get("authorization_servers") == [issuer], str(prm))
         meta = discover(prm["authorization_servers"][0])
         print(f"    (authorization server metadata from {meta['url']})")
         r.check("3. the authorization server supports PKCE S256",
@@ -176,8 +166,8 @@ def main():
                     str(e))
 
     print("\n--- The same token through RFC 7662 introspection ---")
-    with T.Server(exe, "--oauth-mode", "introspect", "--oauth-issuer", ISSUER,
-                  "--oauth-introspect-url", ISSUER + "/protocol/openid-connect/token/introspect",
+    with T.Server(exe, "--oauth-mode", "introspect", "--oauth-issuer", issuer,
+                  "--oauth-introspect-url", issuer + "/protocol/openid-connect/token/introspect",
                   "--oauth-client-id", "mcp-server", "--oauth-client-secret", RS_SECRET,
                   "--oauth-roles-claim", "realm_access.roles", "--oauth-user-claim", "preferred_username"):
         resp = T.rpc("ping", token=access)
@@ -186,6 +176,33 @@ def main():
         resp = T.rpc("ping", token=id_token)
         r.check("introspection: the ID token is refused", resp.status_code == 401, f"HTTP {resp.status_code}")
 
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--exe", default=T.DEFAULT_EXE)
+    parser.add_argument("--http", action="store_true", help="run the MCP server over plain HTTP (default HTTPS)")
+    parser.add_argument("--require-docker", action="store_true", help="fail instead of skipping without Docker")
+    args = parser.parse_args()
+    T.SCHEME = "http" if args.http else "https"
+    exe = os.path.abspath(args.exe)
+    print(f"MCP Authorization against Keycloak in Docker ({T.SCHEME})")
+    why = D.docker_available()
+    if why:
+        print(f"SKIPPED: {why}")
+        sys.exit(1 if args.require_docker else 0)
+    r = T.Result()
+    import_dir = tempfile.mkdtemp(prefix="mcp-kc-realm-")
+    try:
+        with open(os.path.join(import_dir, "mcp-realm.json"), "w", encoding="utf-8") as f:
+            json.dump(realm(T.resource()), f)
+        with D.Container(D.KEYCLOAK_IMAGE, 8080, f"/realms/{REALM}/.well-known/openid-configuration",
+                         args=["start-dev", "--import-realm", "--features=resource-indicators"],
+                         mounts=[(import_dir, "/opt/keycloak/data/import")],
+                         memory="1g", ready_timeout=240) as kc:
+            print(f"Keycloak {kc.url} (container {kc.name}), MCP server {T.resource()}")
+            run(exe, r, kc.url)
+    finally:
+        shutil.rmtree(import_dir, ignore_errors=True)
     print(f"\nResults: {r.passed}/{r.passed + r.failed} passed, {r.failed} failed")
     sys.exit(1 if r.failed else 0)
 

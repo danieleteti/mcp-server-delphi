@@ -182,13 +182,19 @@ begin
   AEngine.Use(MCPProtectedResourceFilter(LResource, OAuthValidatorFromFlags(LResource.Resource)));
 end;
 
+// --mcp-path: the endpoint elsewhere than /mcp (several servers behind one host)
+function EndpointPath: string;
+begin
+  Result := FlagValue('--mcp-path', MCP_ENDPOINT);
+end;
+
 procedure MountGuards(AEngine: TMVCEngine);
 var
   LPath, LValue: string;
   LTokens: TArray<TPair<string, string>>;
   LChecks: TJWTCheckableClaims;
 begin
-  LPath := MCP_ENDPOINT;
+  LPath := EndpointPath;
   if FlagPresent('--guard-path') then
     LPath := FlagValue('--guard-path', '');
   for LValue in FlagValues('--auth-token') do
@@ -264,8 +270,8 @@ begin
   if FlagPresent('--echo-user') then
     AEngine.Use(EchoUserFilter());
   // Controllers
-  // MCP session termination controller (HTTP DELETE on /mcp) per spec 2025-03-26.
-  AEngine.AddController(TMCPSessionController);
+  // MCP session termination controller (HTTP DELETE on the endpoint) per spec 2025-03-26.
+  AEngine.AddController(TMCPSessionController, EndpointPath);
   AEngine.AddController(TMCPBridgeTestController);
   AEngine.AddController(TMCPBridgeOtherController);
   // Controllers - END
@@ -275,7 +281,7 @@ begin
     function: TObject
     begin
       Result := TMCPServer.Instance.CreatePublishedEndpoint;
-    end, '/mcp');
+    end, EndpointPath);
   // Published objects - END
 
   if FlagPresent('--bridge-concurrent') then

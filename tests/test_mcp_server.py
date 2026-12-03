@@ -115,8 +115,8 @@ def assert_jsonrpc(result: TestResult, name: str, resp: requests.Response,
                    expect_status: int = 200, expect_error: bool = False) -> Optional[dict]:
     """Validate JSON-RPC response structure and return parsed body."""
     if expect_error:
-        if resp.status_code != 200:
-            result.fail(name, f"HTTP {resp.status_code}, expected 200 for JSON-RPC error")
+        if resp.status_code != expect_status:
+            result.fail(name, f"HTTP {resp.status_code}, expected {expect_status} for JSON-RPC error")
             return None
     elif resp.status_code != expect_status:
         result.fail(name, f"HTTP {resp.status_code}, expected {expect_status}")
@@ -240,16 +240,18 @@ def test_session_management(client: MCPTestClient, result: TestResult):
     saved_session = client.session_id
     client.session_id = None
     resp = client.rpc_request("ping", include_session=True)
-    body = assert_jsonrpc(result, "no session: error response", resp, expect_error=True)
+    # Streamable HTTP (2025-03-26): no Mcp-Session-Id is 400 Bad Request
+    body = assert_jsonrpc(result, "no session: error response", resp, expect_status=400, expect_error=True)
     if body and body.get("error"):
-        result.ok("no session: returns JSON-RPC error")
+        result.ok("no session: HTTP 400 with a JSON-RPC error")
     client.session_id = saved_session
 
     client.session_id = "invalid-session-id-12345"
     resp = client.rpc_request("ping")
-    body = assert_jsonrpc(result, "invalid session: error response", resp, expect_error=True)
+    # an unknown session MUST get 404 Not Found: the client initializes again
+    body = assert_jsonrpc(result, "invalid session: error response", resp, expect_status=404, expect_error=True)
     if body and body.get("error"):
-        result.ok("invalid session: returns JSON-RPC error")
+        result.ok("invalid session: HTTP 404 with a JSON-RPC error")
     client.session_id = saved_session
 
 
@@ -1510,8 +1512,8 @@ def test_delete_session(client: MCPTestClient, result: TestResult):
     client.session_id = temp_session
     resp = client.rpc_request("ping")
     body = resp.json()
-    if "error" in body:
-        result.ok("DELETE session: session no longer valid after DELETE")
+    if resp.status_code == 404 and "error" in body:
+        result.ok("DELETE session: session no longer valid after DELETE (HTTP 404)")
     else:
         result.fail("DELETE session: post-delete",
                     "Session still works after DELETE")
@@ -1588,8 +1590,9 @@ def test_sec1_fabricated_session_rejected(client: MCPTestClient, result: TestRes
     resp = client.rpc_request("tools/list")
     client.session_id = saved
 
+    # an unknown session gets 404 Not Found (Streamable HTTP, 2025-03-26)
     body = assert_jsonrpc(result, "SEC-1: fabricated session ID rejected", resp,
-                          expect_error=True)
+                          expect_status=404, expect_error=True)
     if body and "error" in body:
         result.ok("SEC-1: tools/list with fabricated session returns error")
 

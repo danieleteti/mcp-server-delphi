@@ -22,10 +22,14 @@ uses
   MVCFramework;
 
 procedure ConfigureEngine(AEngine: TMVCEngine);
+{ The path of the MCP endpoint (.env mcp.path, default /mcp): several servers
+  behind one host or reverse proxy each get their own (/mysql, /postgresql). }
+function MCPPath: string;
 
 implementation
 
 uses
+  MVCFramework.Commons,
   MVCFramework.MCP.Server,
   // Provider units self-register in their `initialization` sections: just
   // listing them here is enough to activate them.
@@ -34,22 +38,31 @@ uses
   MyPromptsU;
 
 procedure ConfigureEngine(AEngine: TMVCEngine);
+var
+  LPath: string;
 begin
+  LPath := MCPPath;
   // Controllers
-  // MCP session termination controller (HTTP DELETE on /mcp) per spec 2025-03-26.
-  AEngine.AddController(TMCPSessionController);
+  // MCP session termination controller (HTTP DELETE on the endpoint) per spec
+  // 2025-03-26. Given the endpoint's path: its own default is /mcp.
+  AEngine.AddController(TMCPSessionController, LPath);
   // Controllers - END
 
   // Published objects
-  // MCP endpoint at "/mcp". The factory creates a fresh TMCPEndpoint per
-  // request; registered tools / resources / prompts are discovered
-  // automatically via RTTI at startup (see MyToolsU).
+  // MCP endpoint at mcp.path (default "/mcp"). The factory creates a fresh
+  // TMCPEndpoint per request; registered tools / resources / prompts are
+  // discovered automatically via RTTI at startup (see MyToolsU).
   AEngine.PublishObject(
     function: TObject
     begin
       Result := TMCPServer.Instance.CreatePublishedEndpoint;
-    end, '/mcp');
+    end, LPath);
   // Published objects - END
+end;
+
+function MCPPath: string;
+begin
+  Result := dotEnv.Env('mcp.path', '/mcp');
 end;
 
 end.

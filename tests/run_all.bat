@@ -42,10 +42,11 @@ if not exist "%TESTS_DIR%agentproject\bin\MCPAgentTest.exe" (
 
 echo [1/6] Starting MCP test server on :%MCP_PORT%...
 start "MCPServerUnitTest" /B "%TESTS_DIR%testproject\bin\MCPServerUnitTest.exe" --transport http
-rem Wait until the server answers ping (timeout 30s).
+rem Wait until the server answers (timeout 30s). Any HTTP status will do: a
+rem ping without a session gets 400 (Streamable HTTP); curl fails only if refused.
 set /a WAITED=0
 :wait_server
-curl -sf -o NUL -X POST "%MCP_URL%" -H "Content-Type: application/json" --data "{\"jsonrpc\":\"2.0\",\"method\":\"ping\",\"id\":0}" >NUL 2>&1
+curl -s -o NUL -X POST "%MCP_URL%" -H "Content-Type: application/json" --data "{\"jsonrpc\":\"2.0\",\"method\":\"ping\",\"id\":0}" >NUL 2>&1
 if not errorlevel 1 goto server_up
 set /a WAITED=%WAITED%+1
 if %WAITED% GEQ 30 (

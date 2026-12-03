@@ -16,6 +16,9 @@ DEFAULT_EXE = os.path.join(HERE, "testproject", "bin", "MCPServerUnitTest.exe")
 PROTOCOL = "2025-03-26"
 PORT = 8086
 URL = f"http://localhost:{PORT}/mcp"
+# The probe for "the endpoint served it": initialize needs no session (any
+# other method without Mcp-Session-Id gets 400, with an unknown one 404).
+INIT = {"protocolVersion": PROTOCOL, "capabilities": {}, "clientInfo": {"name": "sec", "version": "1"}}
 
 
 # Numeric status of the last response received (requests or raw sockets); the
@@ -259,7 +262,7 @@ AUTH = {"Authorization": f"Bearer {TOKEN}"}
 def test_guard_token(exe: str, r: Result):
     print("\n--- Guard: bearer token ---")
     with Server(exe, "--auth-token", TOKEN, ready_headers=AUTH):
-        resp = rpc("ping")
+        resp = rpc("initialize", INIT)
         r.check("no token: 401", resp.status_code == 401, f"HTTP {resp.status_code} {resp.text[:120]}")
         r.check("no token: WWW-Authenticate", resp.headers.get("WWW-Authenticate", "").startswith("Bearer"),
                 str(dict(resp.headers)))
@@ -269,7 +272,7 @@ def test_guard_token(exe: str, r: Result):
                              ("token with different case", f"Bearer {TOKEN.swapcase()}"),
                              ("basic scheme", f"Basic {TOKEN}"),
                              ("empty bearer", "Bearer ")]:
-            resp = rpc("ping", headers={"Authorization": value})
+            resp = rpc("initialize", INIT, headers={"Authorization": value})
             r.check(f"{label}: 401", resp.status_code == 401, f"HTTP {resp.status_code}")
         session = open_session(AUTH)
         resp = rpc("tools/list", session=session, headers=AUTH)
@@ -302,7 +305,7 @@ def test_guard_verbs_and_paths(exe: str, r: Result):
         for label, method, path in VERB_TABLE:
             resp = requests.request(method, base + path, headers=AUTH, json={})
             r.check(f"{label} with token: 405", resp.status_code == 405, f"HTTP {resp.status_code} {resp.text[:80]}")
-        resp = rpc("ping", url=base + "/MCP")
+        resp = rpc("initialize", INIT, url=base + "/MCP")
         r.check("POST /MCP without token: 401", resp.status_code == 401, f"HTTP {resp.status_code}")
         resp = requests.get(base + "/MCP/Describe")
         r.check("GET /MCP/Describe without token: 401", resp.status_code == 401, f"HTTP {resp.status_code}")
@@ -311,18 +314,18 @@ def test_guard_verbs_and_paths(exe: str, r: Result):
 def test_guard_origin_and_host(exe: str, r: Result):
     print("\n--- Guard: Origin and Host ---")
     with Server(exe, "--auth-token", TOKEN, "--allowed-origin", "http://localhost:5173", ready_headers=AUTH):
-        resp = rpc("ping", headers={**AUTH, "Origin": "http://evil.example"})
+        resp = rpc("initialize", INIT, headers={**AUTH, "Origin": "http://evil.example"})
         r.check("Origin not in the list: 403", resp.status_code == 403, f"HTTP {resp.status_code}")
-        resp = rpc("ping", headers={**AUTH, "Origin": "http://localhost:5173"})
-        r.check("Origin in the list: served (ping without session: 200)", resp.status_code == 200, f"HTTP {resp.status_code}")
-        resp = rpc("ping", headers=AUTH)
-        r.check("no Origin: served (ping without session: 200)", resp.status_code == 200, f"HTTP {resp.status_code}")
+        resp = rpc("initialize", INIT, headers={**AUTH, "Origin": "http://localhost:5173"})
+        r.check("Origin in the list: served (initialize: 200)", resp.status_code == 200, f"HTTP {resp.status_code}")
+        resp = rpc("initialize", INIT, headers=AUTH)
+        r.check("no Origin: served (initialize: 200)", resp.status_code == 200, f"HTTP {resp.status_code}")
     with Server(exe):  # guard on, no token
-        resp = rpc("ping", headers={"Origin": "http://localhost:5173"})
+        resp = rpc("initialize", INIT, headers={"Origin": "http://localhost:5173"})
         r.check("empty Origin list refuses every Origin: 403", resp.status_code == 403, f"HTTP {resp.status_code}")
-        resp = rpc("ping", headers={"Host": "attacker.example"})
+        resp = rpc("initialize", INIT, headers={"Host": "attacker.example"})
         r.check("no token and a foreign Host: 403", resp.status_code == 403, f"HTTP {resp.status_code}")
-        resp = rpc("ping", headers={"Host": f"127.0.0.1:{PORT}"})
+        resp = rpc("initialize", INIT, headers={"Host": f"127.0.0.1:{PORT}"})
         r.check("no token and a loopback Host: served (200)", resp.status_code == 200, f"HTTP {resp.status_code}")
 
 
@@ -357,7 +360,7 @@ def raw_status(request_line: str, headers: dict = None, body: str = "") -> tuple
 
 def test_guard_request_target_variants(exe: str, r: Result):
     print("\n--- Guard: request targets that differ from /mcp only by whitespace ---")
-    ping = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "ping"})
+    ping = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": INIT})
     with Server(exe, "--auth-token", TOKEN, ready_headers=AUTH):
         for label, line, body in [
                 ("POST /mcp<2 spaces>HTTP/1.1", "POST /mcp  HTTP/1.1", ping),
@@ -406,7 +409,7 @@ def code_of(status_line: str) -> int:
     return int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else 0
 
 
-PING = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "ping"})
+PING = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": INIT})
 
 
 def test_guard_edge_cases(exe: str, r: Result):
@@ -448,7 +451,7 @@ def test_guard_edge_cases(exe: str, r: Result):
             r.check(f"{verb} /mcp with token: 405 with Allow: POST, DELETE",
                     resp.status_code == 405 and resp.headers.get("Allow") == "POST, DELETE",
                     f"HTTP {resp.status_code} {dict(resp.headers)}")
-        resp = rpc("ping", headers=AUTH)
+        resp = rpc("initialize", INIT, headers=AUTH)
         r.check("POST /mcp with token: served (200)", resp.status_code == 200, f"HTTP {resp.status_code}")
         # Authorization header shapes.
         for label, headers, expected in [
@@ -466,9 +469,9 @@ def test_guard_edge_cases(exe: str, r: Result):
                 ("token with its first char changed", {"Authorization": f"Bearer x{TOKEN[1:]}"}, 401),
                 ("token in the query string", {}, 401)]:
             if label == "token in the query string":
-                resp = requests.post(URL + f"?access_token={TOKEN}", json={"jsonrpc": "2.0", "method": "ping", "id": 1})
+                resp = requests.post(URL + f"?access_token={TOKEN}", json={"jsonrpc": "2.0", "method": "initialize", "params": INIT, "id": 1})
             else:
-                resp = rpc("ping", headers=headers)
+                resp = rpc("initialize", INIT, headers=headers)
             r.check(f"Authorization {label}: {expected}", resp.status_code == expected, f"HTTP {resp.status_code}")
         # Duplicated headers: the server may read either one. Whatever it does, it
         # must not fail, and two wrong values must be refused.
@@ -489,7 +492,7 @@ def test_guard_edge_cases(exe: str, r: Result):
                 ("the listed one plus a suffix", ORIGIN + ".evil.example", 403),
                 ("the listed one as a subdomain label", "http://evil." + ORIGIN[7:], 403),
                 ("another scheme", "https://localhost:5173", 403)]:
-            resp = rpc("ping", headers={**AUTH, "Origin": origin})
+            resp = rpc("initialize", INIT, headers={**AUTH, "Origin": origin})
             r.check(f"Origin {label}: {expected}", resp.status_code == expected, f"HTTP {resp.status_code}")
         status, _ = raw_http(["POST /mcp HTTP/1.1", host, f"Authorization: Bearer {TOKEN}",
                               "Origin: http://evil.example", "Origin: http://evil2.example"], PING)
@@ -514,7 +517,7 @@ def test_guard_edge_cases(exe: str, r: Result):
                 ("token, no Origin, GET", "GET", AUTH, 405),
                 ("token, listed Origin, GET", "GET", {**AUTH, "Origin": ORIGIN}, 405),
                 ("token, listed Origin, POST", "POST", {**AUTH, "Origin": ORIGIN}, 200)]:
-            resp = requests.request(method, URL, headers=headers, json={"jsonrpc": "2.0", "method": "ping", "id": 1})
+            resp = requests.request(method, URL, headers=headers, json={"jsonrpc": "2.0", "method": "initialize", "params": INIT, "id": 1})
             r.check(f"order: {label}: {expected}", resp.status_code == expected, f"HTTP {resp.status_code}")
 
     with Server(exe):  # no token: the Host rule applies
@@ -540,19 +543,19 @@ def test_guard_edge_cases(exe: str, r: Result):
         print(f"    (recorded: two Host headers -> {status})")
         resp = requests.get(URL, headers={"Host": "attacker.example"})
         r.check("order: foreign Host, GET: 403 (Host before verb)", resp.status_code == 403, f"HTTP {resp.status_code}")
-        resp = rpc("ping", headers={"Host": "attacker.example", "Origin": "http://evil.example"})
+        resp = rpc("initialize", INIT, headers={"Host": "attacker.example", "Origin": "http://evil.example"})
         r.check("foreign Host and foreign Origin: 403", resp.status_code == 403, f"HTTP {resp.status_code}")
 
     # No DMVC guard at all: the endpoint still applies the protocol rules itself.
     ORIGIN = "http://localhost:5173"
     with Server(exe, "--no-guard", "--allowed-origin", ORIGIN):
-        resp = rpc("ping")
+        resp = rpc("initialize", INIT)
         r.check("nothing mounted: served without any check (200)", resp.status_code == 200, f"HTTP {resp.status_code}")
-        resp = rpc("ping", headers={"Origin": "http://evil.example"})
+        resp = rpc("initialize", INIT, headers={"Origin": "http://evil.example"})
         r.check("nothing mounted, foreign Origin: 403 from the endpoint", resp.status_code == 403, f"HTTP {resp.status_code}")
-        resp = rpc("ping", headers={"Origin": ORIGIN.upper()})
+        resp = rpc("initialize", INIT, headers={"Origin": ORIGIN.upper()})
         r.check("nothing mounted, listed Origin (other case): 200", resp.status_code == 200, f"HTTP {resp.status_code}")
-        resp = rpc("ping", headers={"Origin": ""})
+        resp = rpc("initialize", INIT, headers={"Origin": ""})
         r.check("nothing mounted, empty Origin: 200 (same as none)", resp.status_code == 200, f"HTTP {resp.status_code}")
         resp = requests.delete(URL, headers={"Origin": "http://evil.example", "Mcp-Session-Id": "x"})
         r.check("nothing mounted, foreign Origin: DELETE 403 too", resp.status_code == 403, f"HTTP {resp.status_code}")
@@ -566,29 +569,29 @@ def test_guard_edge_cases(exe: str, r: Result):
         r.check("nothing mounted: GET /mcp/describe serves the catalogue (documented opening)",
                 resp.status_code == 200, f"HTTP {resp.status_code}")
     with Server(exe, "--no-guard"):
-        resp = rpc("ping", headers={"Origin": ORIGIN})
+        resp = rpc("initialize", INIT, headers={"Origin": ORIGIN})
         r.check("no origin allowed by default: any Origin is 403", resp.status_code == 403, f"HTTP {resp.status_code}")
 
 
 def test_guard_identity_and_names(exe: str, r: Result):
     print("\n--- Guard: identity of the caller ---")
     with Server(exe, "--auth-token", TOKEN, "--echo-user", ready_headers=AUTH):
-        resp = rpc("ping", headers=AUTH)
+        resp = rpc("initialize", INIT, headers=AUTH)
         r.check("valid token: logged user is the token name (test-client)",
                 resp.headers.get("X-Test-User") == "test-client", str(dict(resp.headers)))
-        resp = rpc("ping")
+        resp = rpc("initialize", INIT)
         r.check("no token: 401 and no logged user", resp.status_code == 401 and "X-Test-User" not in resp.headers,
                 str(dict(resp.headers)))
     t1, t2 = "alice-token-0123456789", "bob-token-9876543210"
     with Server(exe, "--auth-token", f"alice={t1}", "--auth-token", f"bob={t2}", "--echo-user",
                 ready_headers={"Authorization": f"Bearer {t1}"}):
-        resp = rpc("ping", headers={"Authorization": f"Bearer {t1}"})
+        resp = rpc("initialize", INIT, headers={"Authorization": f"Bearer {t1}"})
         r.check("first token: served as alice", resp.status_code == 200 and resp.headers.get("X-Test-User") == "alice",
                 f"HTTP {resp.status_code} {dict(resp.headers)}")
-        resp = rpc("ping", headers={"Authorization": f"Bearer {t2}"})
+        resp = rpc("initialize", INIT, headers={"Authorization": f"Bearer {t2}"})
         r.check("second token: served as bob", resp.status_code == 200 and resp.headers.get("X-Test-User") == "bob",
                 f"HTTP {resp.status_code} {dict(resp.headers)}")
-        resp = rpc("ping", headers={"Authorization": "Bearer a-third-value"})
+        resp = rpc("initialize", INIT, headers={"Authorization": "Bearer a-third-value"})
         r.check("a third value: 401", resp.status_code == 401, f"HTTP {resp.status_code}")
     try:
         with Server(exe, "--auth-token", "alice="):
@@ -625,26 +628,26 @@ def log_since(exe: str, offset: int) -> str:
 def test_guard_hosts_and_auth_elsewhere(exe: str, r: Result):
     print("\n--- Guard: AllowedHosts, nothing authenticating ---")
     with Server(exe):
-        resp = rpc("ping", headers={"Host": "myhost.example"})
+        resp = rpc("initialize", INIT, headers={"Host": "myhost.example"})
         r.check("unlisted Host: 403", resp.status_code == 403, f"HTTP {resp.status_code}")
     with Server(exe, "--allowed-host", "myhost.example"):
-        resp = rpc("ping", headers={"Host": "myhost.example"})
+        resp = rpc("initialize", INIT, headers={"Host": "myhost.example"})
         r.check("listed Host: served (200)", resp.status_code == 200, f"HTTP {resp.status_code}")
-        resp = rpc("ping", headers={"Host": f"myhost.example:{PORT}"})
+        resp = rpc("initialize", INIT, headers={"Host": f"myhost.example:{PORT}"})
         r.check("listed Host with a port: served (200)", resp.status_code == 200, f"HTTP {resp.status_code}")
-        resp = rpc("ping", headers={"Host": "other.example"})
+        resp = rpc("initialize", INIT, headers={"Host": "other.example"})
         r.check("another Host: 403", resp.status_code == 403, f"HTTP {resp.status_code}")
     # --auth-elsewhere: no Host filter and no authentication mounted. The
     # request is served whatever its Host (the application chose to leave it
     # open); Origin and verb are still the endpoint's rules.
     with Server(exe, "--auth-elsewhere", "--allowed-origin", "http://localhost:5173"):
-        resp = rpc("ping", headers={"Host": "attacker.example"})
+        resp = rpc("initialize", INIT, headers={"Host": "attacker.example"})
         r.check("nothing authenticates, no Host filter: served (200, documented opening)",
                 resp.status_code == 200, f"HTTP {resp.status_code}")
-        resp = rpc("ping", headers={"Origin": "http://evil.example"})
+        resp = rpc("initialize", INIT, headers={"Origin": "http://evil.example"})
         r.check("nothing authenticates: Origin not in the list: 403", resp.status_code == 403,
                 f"HTTP {resp.status_code}")
-        resp = rpc("ping", headers={"Origin": "http://localhost:5173"})
+        resp = rpc("initialize", INIT, headers={"Origin": "http://localhost:5173"})
         r.check("nothing authenticates: listed Origin: 200", resp.status_code == 200, f"HTTP {resp.status_code}")
         resp = requests.get(URL)
         r.check("nothing authenticates: GET /mcp: 405", resp.status_code == 405, f"HTTP {resp.status_code}")
@@ -653,23 +656,23 @@ def test_guard_hosts_and_auth_elsewhere(exe: str, r: Result):
 def test_filter_on_the_wrong_path_leaves_the_endpoint_open(exe: str, r: Result):
     print("\n--- Filters given another path than the routed one: documented opening ---")
     with Server(exe, "--auth-token", TOKEN, "--guard-path", "/somewhere-else", ready_headers=AUTH):
-        resp = rpc("ping")
+        resp = rpc("initialize", INIT)
         r.check("POST /mcp without token, filters on another path: served (200)", resp.status_code == 200,
                 f"HTTP {resp.status_code} {resp.text[:100]}")
         resp = requests.get(URL + "/describe")
         r.check("GET /mcp/describe, filters on another path: serves the catalogue (200)",
                 resp.status_code == 200, f"HTTP {resp.status_code}")
         # The endpoint's own rules do not depend on the filters' path.
-        resp = rpc("ping", headers={"Origin": "http://evil.example"})
+        resp = rpc("initialize", INIT, headers={"Origin": "http://evil.example"})
         r.check("foreign Origin, filters on another path: 403 from the endpoint", resp.status_code == 403,
                 f"HTTP {resp.status_code}")
         resp = requests.get(f"http://localhost:{PORT}/bridge-test")
         r.check("other paths still answer (200)", resp.status_code == 200, f"HTTP {resp.status_code}")
     with Server(exe, "--auth-token", TOKEN, ready_headers=AUTH):
-        resp = rpc("ping", headers=AUTH)
+        resp = rpc("initialize", INIT, headers=AUTH)
         r.check("filters on the routed path: served with the token (200)", resp.status_code == 200,
                 f"HTTP {resp.status_code}")
-        resp = rpc("ping")
+        resp = rpc("initialize", INIT)
         r.check("filters on the routed path: refused without it (401)", resp.status_code == 401,
                 f"HTTP {resp.status_code}")
 
@@ -684,7 +687,7 @@ def test_guard_leaves_other_paths_alone(exe: str, r: Result):
             status = raw_status(line)[0]
             r.check(f"{line}: same as without the guard ({expected[line]})", status == expected[line],
                     f"guarded: {status!r}, unguarded: {expected[line]!r}")
-        ping = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "ping"})
+        ping = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": INIT})
         status, text = raw_status("POST /%6dcp HTTP/1.1", {}, ping)
         r.check("POST /%6dcp without token: not served (never 200)", " 200 " not in status, status)
         print(f"    (recorded: POST /%6dcp -> {status})")
@@ -716,7 +719,7 @@ def test_jwt_in_front_of_mcp(exe: str, r: Result):
     print("\n--- JWT middleware in front of /mcp ---")
     with Server(exe, "--jwt"):
         base = f"http://localhost:{PORT}"
-        resp = rpc("ping")
+        resp = rpc("initialize", INIT)
         r.check("no JWT: refused", resp.status_code == 401, f"HTTP {resp.status_code} {resp.text[:120]}")
         login = requests.post(base + "/login", headers={"jwtusername": "alice", "jwtpassword": "wonderland"})
         r.check("login", login.status_code == 200 and "token" in login.json(), login.text[:160])
@@ -752,9 +755,9 @@ def test_jwt_in_front_of_mcp(exe: str, r: Result):
                              ("expired", forge("HS512", b"a-secret-long-enough-not-to-be-refused-at-startup",
                                                {"username": "mallory", "exp": int(_t.time()) - 3600,
                                                 "nbf": int(_t.time()) - 7200, "iat": int(_t.time()) - 7200}))]:
-            resp = rpc("ping", headers={"Authorization": "Bearer " + token})
+            resp = rpc("initialize", INIT, headers={"Authorization": "Bearer " + token})
             r.check(f"forged JWT ({label}): 401", resp.status_code == 401, f"HTTP {resp.status_code}")
-        resp = rpc("ping", headers={"Authorization": "Bearer " + forge(
+        resp = rpc("initialize", INIT, headers={"Authorization": "Bearer " + forge(
             "HS512", b"a-secret-long-enough-not-to-be-refused-at-startup")})
         r.check("control: the same claims signed with the right secret: 200 (the forging helper is sound)",
                 resp.status_code == 200, f"HTTP {resp.status_code}")
@@ -824,7 +827,7 @@ def test_guard_option_errors(exe: str, r: Result):
             print(f"    (recorded: {str(e)[:90]})")
         r.check(f"{label}: the server refuses to start", not started)
     with Server(exe, "--auth-token", f"alice={TOKEN}", ready_headers=AUTH):
-        resp = rpc("ping", headers=AUTH)
+        resp = rpc("initialize", INIT, headers=AUTH)
         r.check("a token without whitespace still works", resp.status_code == 200, f"HTTP {resp.status_code}")
 
 
@@ -857,7 +860,7 @@ def test_jwt_handler_that_requires_nothing(exe: str, r: Result):
         base = f"http://localhost:{PORT}"
         # The endpoint no longer backs up the handler: a handler that requires
         # nothing for the MCP classes leaves the endpoint open. Documented.
-        resp = rpc("ping")
+        resp = rpc("initialize", INIT)
         r.check("handler requires nothing: POST /mcp without token is served (200, documented opening)",
                 resp.status_code == 200, f"HTTP {resp.status_code} {resp.text[:120]}")
         login = requests.post(base + "/login", headers={"jwtusername": "alice", "jwtpassword": "wonderland"})
@@ -877,7 +880,7 @@ def test_jwt_without_iat_claim(exe: str, r: Result):
     print("\n--- JWT whose claims setup has no iat claim ---")
     with Server(exe, "--jwt", "--jwt-no-iat"):
         base = f"http://localhost:{PORT}"
-        resp = rpc("ping")
+        resp = rpc("initialize", INIT)
         r.check("no token: 401", resp.status_code == 401, f"HTTP {resp.status_code} {resp.text[:120]}")
         login = requests.post(base + "/login", headers={"jwtusername": "alice", "jwtpassword": "wonderland"})
         r.check("login", login.status_code == 200 and "token" in login.json(), login.text[:160])
@@ -911,13 +914,13 @@ def wait_log(exe: str, offset: int, needle: str, seconds: float = 5) -> str:
 def test_log_of_refusals_and_identity(exe: str, r: Result):
     print("\n--- Log: a refusal is a warning, an explicit identity is not reported ---")
     with Server(exe, "--auth-token", TOKEN, "--allowed-origin", "http://localhost:5173", ready_headers=AUTH):
-        # The readiness ping (no session) logs an error, asynchronously: wait for
-        # a later line, so that error is written before the offset is taken.
+        # The readiness ping (no session) logs a warning, asynchronously: wait for
+        # a later line, so it is written before the offset is taken.
         offset = log_size(exe)
         open_session(AUTH)
         wait_log(exe, offset, "Session created")
         offset = log_size(exe)
-        resp = rpc("ping", headers={**AUTH, "Origin": "http://evil.example"})
+        resp = rpc("initialize", INIT, headers={**AUTH, "Origin": "http://evil.example"})
         r.check("foreign Origin: 403", resp.status_code == 403, f"HTTP {resp.status_code}")
         text = wait_log(exe, offset, "http://evil.example")
         r.check("foreign Origin: a warning naming it",
@@ -938,6 +941,36 @@ def test_log_of_refusals_and_identity(exe: str, r: Result):
                 name.isascii() and name.endswith("[bootstrap proxy - not for production]"), name)
 
 
+def test_endpoint_on_another_path(exe: str, r: Result):
+    print("\n--- Endpoint on another path (several servers behind one host) ---")
+    url = f"http://localhost:{PORT}/db/one"
+    init = {"protocolVersion": PROTOCOL, "capabilities": {}, "clientInfo": {"name": "sec", "version": "1"}}
+    with Server(exe, "--no-guard", "--mcp-path", "/db/one"):
+        resp = rpc("initialize", init, url=url)
+        session = resp.headers.get("Mcp-Session-Id", "")
+        r.check("initialize on /db/one: 200 with a session", resp.status_code == 200 and session != "",
+                f"HTTP {resp.status_code}")
+        resp = rpc("tools/list", session=session, url=url)
+        r.check("tools/list on /db/one: served", resp.status_code == 200 and "result" in resp.json(), resp.text[:120])
+        r.check("POST /mcp: not the endpoint (404)", rpc("initialize", INIT).status_code == 404, f"HTTP {LAST_STATUS}")
+        resp = requests.delete(URL, headers={"Mcp-Session-Id": session})
+        r.check("DELETE /mcp: does not close the session", resp.status_code != 204, f"HTTP {resp.status_code}")
+        resp = requests.delete(url, headers={"Mcp-Session-Id": session})
+        r.check("DELETE /db/one: the session controller is there (204)", resp.status_code == 204,
+                f"HTTP {resp.status_code}")
+        resp = rpc("tools/list", session=session, url=url)
+        r.check("the closed session is gone (404)", resp.status_code == 404 and "error" in resp.json(),
+                f"HTTP {resp.status_code} {resp.text[:120]}")
+    with Server(exe, "--auth-token", TOKEN, "--mcp-path", "/db/one", ready_headers=AUTH):
+        r.check("the guard follows the endpoint: POST /db/one without token is 401",
+                rpc("initialize", INIT, url=url).status_code == 401, f"HTTP {LAST_STATUS}")
+        resp = rpc("initialize", init, url=url, headers=AUTH)
+        session = resp.headers.get("Mcp-Session-Id", "")
+        r.check("with the token: served", resp.status_code == 200 and session != "", f"HTTP {resp.status_code}")
+        resp = requests.delete(url, headers={"Mcp-Session-Id": session})
+        r.check("DELETE /db/one without token: 401", resp.status_code == 401, f"HTTP {resp.status_code}")
+
+
 GROUPS = [test_log_of_refusals_and_identity, test_bridge_never_exposes_internal_controllers, test_bridge_filters,
           test_bridge_registration_is_idempotent, test_bridge_header_reaches_the_api, test_bridge_calls_non_json_actions,
           test_guard_token, test_guard_verbs_and_paths, test_guard_origin_and_host,
@@ -946,7 +979,7 @@ GROUPS = [test_log_of_refusals_and_identity, test_bridge_never_exposes_internal_
           test_guard_leaves_other_paths_alone, test_caller, test_jwt_in_front_of_mcp,
           test_modern_era_identity,
           test_jwt_handler_that_requires_nothing, test_guard_option_errors,
-          test_bridge_concurrent_registration, test_jwt_without_iat_claim]
+          test_bridge_concurrent_registration, test_jwt_without_iat_claim, test_endpoint_on_another_path]
 
 
 def main():

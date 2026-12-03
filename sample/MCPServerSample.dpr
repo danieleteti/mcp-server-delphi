@@ -71,7 +71,7 @@ procedure RunServer(APort: Integer);
 var
   LEngine: TMVCEngine;
   LServer: IMVCServer;
-  LProtocol: string;
+  LProtocol, LAddress: string;
 begin
   LEngine := TMVCEngine.Create(
     procedure(Config: TMVCConfig)
@@ -103,9 +103,13 @@ begin
       LProtocol := 'http';
     end;
 
-    LServer.Listen(APort);
+    // dmvc.server.address: localhost by default, so the server (which has no
+    // authentication) is not reachable from the network; 0.0.0.0 = every
+    // interface, only behind authentication or a reverse proxy.
+    LAddress := dotEnv.Env('dmvc.server.address', 'localhost');
+    LServer.Listen(APort, LAddress);
 
-    LogI('MCP Server listening on ' + LProtocol + '://localhost:' + APort.ToString + '/mcp');
+    LogI('MCP Server listening on ' + LProtocol + '://' + LAddress + ':' + APort.ToString + MCPPath);
     LogI('Server type: Indy Direct');
     LogI('MCP Server started. Press Ctrl+C to shut down.');
 

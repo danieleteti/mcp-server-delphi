@@ -100,7 +100,7 @@ The library is **dual-era**, as the specification allows (Versioning and Compati
 | Era | Spec | How a client opens | Sessions |
 |---|---|---|---|
 | Modern | **2026-07-28** (current) | Any request whose `params._meta` carries `io.modelcontextprotocol/protocolVersion`. `server/discover` is optional. | None. `Mcp-Session-Id` is ignored and never sent |
-| Legacy | 2025-03-26 | `initialize`, then `notifications/initialized` | `Mcp-Session-Id`, as before |
+| Legacy | 2025-03-26 | `initialize`, then `notifications/initialized` | `Mcp-Session-Id`. A request without it gets `400`, one with a session the server does not know (never issued, deleted, expired) `404`, both with `-32001`: on `404` the client initializes again |
 
 Existing clients and servers keep working with no change: a request with no version in `_meta` is a legacy request, and `TMCPClient`, `TMCPStdioClient` and `TMCPOpenAIAgent` speak the legacy era unless told otherwise.
 
@@ -183,11 +183,20 @@ A private server on localhost with no token can run `AllowedHostHTTPFilter([], M
 
 **Engine path prefix.** The path given to every filter is the full routed path: under the prefix `/api`, `/api/mcp`, not `/mcp`. Use one constant everywhere. A filter given another path matches nothing and fails silently open: `POST /api/mcp`, the session `DELETE` and the catalogue at `GET /api/mcp/describe` are then served without a token. Nothing backs the filters up.
 
+**Endpoint on another path, several servers under one host.** The endpoint can be published on any path (`/mysql`, `/postgresql` behind one host or reverse proxy). `TMCPSessionController` has `/mcp` as its own path: register it on the endpoint's path, or the session `DELETE` never reaches it, and give the filters the same path:
+
+```pascal
+AEngine.AddController(TMCPSessionController, LPath);
+AEngine.PublishObject(function: TObject begin Result := TMCPServer.Instance.CreatePublishedEndpoint end, LPath);
+```
+
+One process has one registry of tools (`TMCPServer.Instance`): servers with different tools are separate processes. The sample reads the path from `mcp.path` and the listening address from `dmvc.server.address` in `sample/bin/.env`; the address defaults to `localhost`, so the sample, which has no authentication, is not reachable from the network (`0.0.0.0` listens on every interface).
+
 Providers read the request through `Context` (the `TWebContext`: `LoggedUser`, `Session`, headers), `HasContext` and `Transport`; on stdio there is no context and reading `Context` raises `EMCPContextNotAvailable`.
 
 ## Testing ✅
 
-   Tested by seven compliance suites: a Python HTTP suite (200 cases), a Python stdio suite (160 cases), a Python suite for the 2026-07-28 era (69 cases, over HTTP and stdio), a Python authorization suite (75 cases over HTTP, 74 over HTTPS: the Protected Resource Metadata, the 401/403 challenges, JWT, introspection and Google validation against a fake IdP; `--google-live` adds the real Google `tokeninfo`; with Docker running, `tests/test_mcp_oauth_idp.py` walks the whole flow of a standard client against a real OpenID Connect provider (mock-oauth2-server, 11 cases over HTTP and HTTPS) and `tests/test_mcp_oauth_keycloak.py` against Keycloak 26.7 (11 cases, run by `run_all.bat` when `MCP_TEST_KEYCLOAK=1`); the containers are pinned by digest, bound to 127.0.0.1, given no capabilities and always removed, and the suites are skipped without Docker), a Python security suite (223 cases: the REST-to-MCP bridge filters, the endpoint's own rules and the DMVC request guards, the caller identity and a JWT middleware in front of `/mcp`; it starts the test server itself, once per configuration), a `TMCPClient` suite (21 Delphi cases, run over HTTP and stdio, in the legacy, modern and auto eras), and a `TMCPOpenAIAgent` suite (32 Delphi cases driving the agent loop, and the SSE stream reassembly, against an embedded fake LLM). The stdio suite also runs against any other stdio MCP server with `--server-independent` (70 cases against the test server; it skips the cases that name a tool, resource or prompt of the library's own test server). See the [documentation](https://www.danieleteti.it/mcp-server-delphi/) for how to build and run them.
+   Tested by seven compliance suites: a Python HTTP suite (200 cases), a Python stdio suite (160 cases), a Python suite for the 2026-07-28 era (69 cases, over HTTP and stdio), a Python authorization suite (75 cases over HTTP, 74 over HTTPS: the Protected Resource Metadata, the 401/403 challenges, JWT, introspection and Google validation against a fake IdP; `--google-live` adds the real Google `tokeninfo`; with Docker running, `tests/test_mcp_oauth_idp.py` walks the whole flow of a standard client against a real OpenID Connect provider (mock-oauth2-server, 11 cases over HTTP and HTTPS) and `tests/test_mcp_oauth_keycloak.py` against Keycloak 26.7 (11 cases, run by `run_all.bat` when `MCP_TEST_KEYCLOAK=1`); the containers are pinned by digest, bound to 127.0.0.1, given no capabilities and always removed, and the suites are skipped without Docker), a Python security suite (232 cases: the REST-to-MCP bridge filters, the endpoint's own rules and the DMVC request guards, the caller identity and a JWT middleware in front of `/mcp`; it starts the test server itself, once per configuration), a `TMCPClient` suite (21 Delphi cases, run over HTTP and stdio, in the legacy, modern and auto eras), and a `TMCPOpenAIAgent` suite (32 Delphi cases driving the agent loop, and the SSE stream reassembly, against an embedded fake LLM). The stdio suite also runs against any other stdio MCP server with `--server-independent` (70 cases against the test server; it skips the cases that name a tool, resource or prompt of the library's own test server). See the [documentation](https://www.danieleteti.it/mcp-server-delphi/) for how to build and run them.
 
    ## Requirements
 

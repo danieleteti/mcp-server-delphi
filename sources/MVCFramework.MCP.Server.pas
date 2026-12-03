@@ -272,6 +272,11 @@ type
     TMCPSessionController - handles DELETE on the MCP endpoint for session
     cleanup as required by the MCP transport specification.
     Ref: https://modelcontextprotocol.io/specification/2025-03-26/basic/transports#session-management
+    Its own path is MCP_ENDPOINT. An endpoint published elsewhere (several
+    MCP servers under one host, /mysql, /postgresql, ...) registers it on
+    the same path, or the DELETE never reaches it:
+      AEngine.AddController(TMCPSessionController, LPath);
+      AEngine.PublishObject(..., LPath);
     ----------------------------------------------------------------------- }
   [MVCPath(MCP_ENDPOINT)]
   TMCPSessionController = class(TMVCController)
@@ -1000,7 +1005,21 @@ begin
       ValidateModernHeaders(Context, LMethod, LParams);
   except
     on E: EMCPSessionError do
-      raise EMVCJSONRPCError.Create(MCP_ERR_SESSION, E.Message);
+    begin
+      { Streamable HTTP (2025-03-26): a request without Mcp-Session-Id gets
+        400 Bad Request; one with a session the server does not know (never
+        issued, deleted, expired) MUST get 404 Not Found, which tells the
+        client to initialize again. The body is the JSON-RPC session error. }
+      FProtoError := True;
+      FProtoCode := MCP_ERR_SESSION;
+      if FSessionId.IsEmpty then
+        FProtoStatus := HTTP_STATUS.BadRequest
+      else
+        FProtoStatus := HTTP_STATUS.NotFound;
+      FProtoMessage := E.Message;
+      RouteToAnswered(JSON);
+      Exit;
+    end;
     on E: EMCPProtocolError do
     begin
       { Answered in OnAfterCallHook with the HTTP status the spec asks for;

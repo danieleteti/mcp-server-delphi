@@ -911,6 +911,11 @@ def wait_log(exe: str, offset: int, needle: str, seconds: float = 5) -> str:
 def test_log_of_refusals_and_identity(exe: str, r: Result):
     print("\n--- Log: a refusal is a warning, an explicit identity is not reported ---")
     with Server(exe, "--auth-token", TOKEN, "--allowed-origin", "http://localhost:5173", ready_headers=AUTH):
+        # The readiness ping (no session) logs an error, asynchronously: wait for
+        # a later line, so that error is written before the offset is taken.
+        offset = log_size(exe)
+        open_session(AUTH)
+        wait_log(exe, offset, "Session created")
         offset = log_size(exe)
         resp = rpc("ping", headers={**AUTH, "Origin": "http://evil.example"})
         r.check("foreign Origin: 403", resp.status_code == 403, f"HTTP {resp.status_code}")

@@ -68,6 +68,13 @@ python "%TESTS_DIR%test_mcp_security.py"
 SET PY_SEC_EXIT=%ERRORLEVEL%
 
 echo.
+echo [oauth] MCP Authorization suite (fake IdP), HTTP and HTTPS...
+python "%TESTS_DIR%test_mcp_oauth.py"
+SET PY_OAUTH_EXIT=%ERRORLEVEL%
+python "%TESTS_DIR%test_mcp_oauth.py" --https
+SET PY_OAUTH_TLS_EXIT=%ERRORLEVEL%
+
+echo.
 echo [4/6] Delphi TMCPClient compliance suite (HTTP)...
 "%TESTS_DIR%clientproject\bin\MCPClientTest.exe" --url %MCP_URL%
 SET CLIENT_HTTP_EXIT=%ERRORLEVEL%
@@ -104,6 +111,8 @@ echo ===========================================================
 echo Python suite (HTTP)         : exit %PY_HTTP_EXIT%
 echo Python suite (stdio)        : exit %PY_STDIO_EXIT%
 echo Python suite (security)     : exit %PY_SEC_EXIT%
+echo OAuth suite (HTTP)          : exit %PY_OAUTH_EXIT%
+echo OAuth suite (HTTPS)         : exit %PY_OAUTH_TLS_EXIT%
 echo TMCPClient suite (HTTP)     : exit %CLIENT_HTTP_EXIT%
 echo TMCPClient suite (stdio)    : exit %CLIENT_STDIO_EXIT%
 echo TMCPOpenAIAgent suite       : exit %AGENT_EXIT%
@@ -117,6 +126,8 @@ echo ===========================================================
 if not "%PY_HTTP_EXIT%"=="0"     exit /b %PY_HTTP_EXIT%
 if not "%PY_STDIO_EXIT%"=="0"    exit /b %PY_STDIO_EXIT%
 if not "%PY_SEC_EXIT%"=="0"      exit /b %PY_SEC_EXIT%
+if not "%PY_OAUTH_EXIT%"=="0"    exit /b %PY_OAUTH_EXIT%
+if not "%PY_OAUTH_TLS_EXIT%"=="0" exit /b %PY_OAUTH_TLS_EXIT%
 if not "%CLIENT_HTTP_EXIT%"=="0" exit /b %CLIENT_HTTP_EXIT%
 if not "%CLIENT_STDIO_EXIT%"=="0" exit /b %CLIENT_STDIO_EXIT%
 if not "%AGENT_EXIT%"=="0"       exit /b %AGENT_EXIT%

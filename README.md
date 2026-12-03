@@ -104,7 +104,7 @@ The library is **dual-era**, as the specification allows (Versioning and Compati
 
 Existing clients and servers keep working with no change: a request with no version in `_meta` is a legacy request, and `TMCPClient`, `TMCPStdioClient` and `TMCPOpenAIAgent` speak the legacy era unless told otherwise.
 
-**Implemented from 2026-07-28:** per-request `_meta` (version, client info, client capabilities); `server/discover`; `resultType` and the server info in every result; `ttlMs` and `cacheScope` on the lists and on `server/discover` (`ListCacheTTLms`, 60 s by default; `private` for an authenticated caller); tools listed in a deterministic order; the `MCP-Protocol-Version`, `Mcp-Method` and `Mcp-Name` headers validated against the body (`400` and `-32020`, `=?base64?...?=` decoded); `UnsupportedProtocolVersionError` (`400` and `-32022`, with `supported` and `requested`); `-32602` for a missing capabilities field, an unknown tool and a resource not found; `404` and `-32601` for an unknown method. Authentication does not change: the bearer-token filter (static token or JWT validator) stands in front of both eras and the tools see the same `Caller`.
+**Implemented from 2026-07-28:** per-request `_meta` (version, client info, client capabilities); `server/discover`; `resultType` and the server info in every result; `ttlMs` and `cacheScope` on the lists and on `server/discover` (`ListCacheTTLms`, 60 s by default; `private` for an authenticated caller); tools listed in a deterministic order; the `MCP-Protocol-Version`, `Mcp-Method` and `Mcp-Name` headers validated against the body (`400` and `-32020`, `=?base64?...?=` decoded); `UnsupportedProtocolVersionError` (`400` and `-32022`, with `supported` and `requested`); `-32602` for a missing capabilities field, an unknown tool and a resource not found; `404` and `-32601` for an unknown method. Authorization stands in front of both eras the same way (see [Authorization](#authorization-oauth-21-for-remote-servers)) and the tools see the same caller.
 
 **Implemented from 2025-06-18 and later:** tool `title` and `annotations` (`[MCPToolTitle]`, `[MCPReadOnly]`, `[MCPNonDestructive]`, `[MCPIdempotent]`, `[MCPClosedWorld]`).
 
@@ -115,26 +115,71 @@ Existing clients and servers keep working with no change: a request with no vers
 - `subscriptions/listen`, `resources/subscribe` and the list-changed notifications: the registry is fixed once the server serves.
 - Multi round-trip requests (`input_required`), and with them elicitation, sampling and roots. Sampling, roots and logging are deprecated by the specification.
 - The tasks extension, `structuredContent` and `outputSchema`, pagination (`nextCursor`), `completion/complete`, icons, `x-mcp-header`.
-- The OAuth 2.1 authorization flow and the protected-resource metadata. Use the DMVC bearer-token filter (static token, or a JWT validator).
+- An authorization server (login pages, token issuance, client registration): the server is a resource server and relies on an identity provider. The 2025-03-26 model, where the MCP server is also the authorization server (`/authorize`, `/token`, `/register` on its own origin), is not offered.
 - The HTTP+SSE transport of 2024-11-05 (deprecated).
+
+## Authorization (OAuth 2.1, for remote servers)
+
+A remote server follows MCP Authorization (2026-07-28): it is an **OAuth 2.1 resource server** in front of an identity provider (IdP) of your choice. A standard MCP client (Claude, VS Code, MCP Inspector, ...) finds everything by itself: the first request gets `401` with `WWW-Authenticate: Bearer resource_metadata="..."`, the Protected Resource Metadata (RFC 9728) names the IdP, the client signs the user in there (authorization code, PKCE, `resource` = the server URI) and sends the token on every request.
+
+```pascal
+uses MVCFramework.Filters, MVCFramework.MCP.Types, MVCFramework.MCP.Auth, MVCFramework.MCP.Auth.Validators;
+
+const
+  RESOURCE = 'https://mcp.example.com/mcp';          // public, canonical URI of the endpoint
+  ISSUER   = 'https://idp.example.com/realms/acme';  // the IdP
+
+var LJWT := TMCPJWTValidation.Create(ISSUER, RESOURCE);
+LJWT.RolesClaim := 'realm_access.roles';             // where the IdP puts the roles
+AEngine.Use(MCPProtectedResourceFilter(
+  TMCPProtectedResource.Create(RESOURCE, [ISSUER], MCP_ENDPOINT).WithScopes(['mcp:tools']),
+  MCPJWTValidator(LJWT)));
+AEngine.Use(AllowedMethodsHTTPFilter([httpPOST, httpDELETE], MCP_ENDPOINT));
+```
+
+What the filter does, on the path given and below (the session `DELETE` and the publisher's `/describe` included):
+
+- serves the metadata at `/.well-known/oauth-protected-resource` and at the path-suffixed `/.well-known/oauth-protected-resource/mcp`, without authentication;
+- `401` with `resource_metadata` (and `scope` when scopes are required) for a request without a token; `error="invalid_token"` for a token refused; `403` with `error="insufficient_scope"` when a required scope is missing;
+- reads the token only from the `Authorization` header, never from the query string, on every request (no session carries it);
+- fills `Context.LoggedUser` (`UserName`, `Roles`, `Realm` = issuer, `CustomData['scope']`): providers read the caller as before.
+
+Validators (`MVCFramework.MCP.Auth.Validators`, TaurusTLS and OpenSSL 3 at runtime). Each refuses a token not issued for this server:
+
+| Validator | Tokens | Checks |
+|---|---|---|
+| `MCPJWTValidator` | JWT access tokens | signature against the IdP's JWKS (RS256/384/512, ES256/384/512, EdDSA; never `none` or HMAC), `iss`, `aud` = the resource, `exp`, `nbf`. The JWKS URL comes from the IdP metadata, discovered in the MCP order (RFC 8414, then OpenID Connect, path-inserted forms first). The keys are read again every hour (`KeysTTLSeconds`); a token naming an unknown `kid` refreshes them at most once every 10 s, by one thread, without holding up the others. A malformed token gets 401, never 500. |
+| `MCPIntrospectionValidator` | opaque tokens | RFC 7662 introspection with the resource server's client credentials: `active`, `aud`, `iss`, `exp`. Results are cached (60 s, or until `exp`). |
+| `MCPGoogleValidator` | Google access tokens | Google's `tokeninfo` (token in the POST body): `aud` and `azp` among your OAuth client IDs, not expired, e-mail verified, optional `AllowedDomains` / `AllowedEmails`. |
+
+User name: `sub` by default, the identifier the IdP keeps stable and unique. `UserClaims` lists others to try first (`preferred_username`, `email`, `username`); a user can often change those, so name them only when the IdP does not let users pick one that belongs to someone else. `email` is used only when `email_verified` is not false. Roles: `RolesClaim`, a claim name (a namespaced claim such as `https://app.example.com/roles` included) or a dotted path (`realm_access.roles`). Scopes: `scope` or `scp`. `OnClaims` sees the claims of an accepted token, can change the user and roles, or refuse it.
+
+**Choosing and configuring the IdP.**
+
+- **Keycloak** (tested here with 26.7, `tests/test_mcp_oauth_keycloak.py`): start it with `--features=resource-indicators` and set the attribute `resource_url` of the resource-server client to the server URI; Keycloak then puts that URI in `aud` and refuses a `resource` it does not know (`invalid_target`). Roles: `realm_access.roles`; `sub` is a UUID, so set `UserClaims := ['preferred_username']` for the login name. Use `MCPJWTValidator`: Keycloak answers introspection only to a client listed in `aud`, so a token bound to the resource is reported inactive there.
+- **Auth0**: create an API whose identifier is the server URI and enable the "resource parameter compatibility profile" (otherwise Auth0 ignores `resource`). The issuer ends with `/`: write it exactly so, in the metadata and in the validator. Roles come from a namespaced custom claim added by an Action.
+- **Microsoft Entra ID**: set the application's Application ID URI to the server URI and `accessTokenAcceptedVersion` to 2 (v1 tokens carry another issuer). Entra has no dynamic client registration: the MCP client needs a pre-registered app. Roles: `roles`; scopes: `scp`.
+- **Google**: Google access tokens are opaque and carry the OAuth client ID as audience; Google ignores `resource`. Use `MCPGoogleValidator` with the client IDs you create in the Google Cloud console, put `https://accounts.google.com` in the metadata, require the `email` scope and restrict the accounts with `AllowedDomains`/`AllowedEmails`: without them any Google account is accepted. Google has no dynamic client registration either: the MCP client is given that client ID and secret.
+
+Auth0, Entra ID and a valid Google token were not run by the library's suites; Keycloak, the Google `tokeninfo` endpoint (with an unknown token) and a fake IdP were.
 
 ## Protecting the endpoint
 
 Two layers.
 
-**The endpoint's own rules, always on.** A request that carries an `Origin` not listed in `TMCPServer.Instance.AllowedOrigins` gets 403 (the protocol asks the server to validate it; the default list is empty, and native clients send no `Origin`). Only a `POST` is executed: the JSON-RPC publisher answers any other verb itself (a `GET /mcp` gets 200 with an "Invalid Request" error and runs nothing), and the endpoint's hook refuses a non-POST with 405 as a backstop. For a clean 405 on those routes mount `AllowedMethodsFilter`. A refusal is logged as a warning that names the refused `Origin` (or verb), never as an error.
+**The endpoint's own rules, always on.** A request that carries an `Origin` not listed in `TMCPServer.Instance.AllowedOrigins` gets 403 (the protocol asks the server to validate it; the default list is empty, and native clients send no `Origin`). Only a `POST` is executed: the JSON-RPC publisher answers any other verb itself (a `GET /mcp` gets 200 with an "Invalid Request" error and runs nothing), and the endpoint's hook refuses a non-POST with 405 as a backstop. For a clean 405 on those routes mount `AllowedMethodsHTTPFilter`. A refusal is logged as a warning that names the refused `Origin` (or verb), never as an error.
 
-**Authentication and the rest, optional.** They are the DMVC request guards of `MVCFramework.Filters`, registered with `UseHTTPFilter` before `PublishObject` and before any classic middleware, all given the same path:
+**Authentication and the rest, optional.** They are the DMVC request guards of `MVCFramework.Filters`, registered with `AEngine.Use` before `PublishObject` and before any classic middleware, all given the same path:
 
 ```pascal
 uses MVCFramework.Filters, MVCFramework.MCP.Types;
 
 TMCPServer.Instance.AllowedOrigins := ['http://localhost:5173'];   // only if a browser page must call it
-AEngine.UseHTTPFilter(BearerAuthFilter(StaticBearerTokens([TPair<string, string>.Create('cli', LToken)]), MCP_ENDPOINT));
-AEngine.UseHTTPFilter(AllowedMethodsFilter([httpPOST, httpDELETE], MCP_ENDPOINT));
+AEngine.Use(BearerAuthHTTPFilter(StaticBearerTokens([TPair<string, string>.Create('cli', LToken)]), MCP_ENDPOINT));
+AEngine.Use(AllowedMethodsHTTPFilter([httpPOST, httpDELETE], MCP_ENDPOINT));
 ```
 
-A private server on localhost with no token can run `AllowedHostFilter([], MCP_ENDPOINT)` instead of the bearer filter (403 unless the `Host` is `localhost`, `127.0.0.1` or `[::1]`: it stops DNS rebinding), or no filter at all. `AllowedMethodsFilter` limits the publisher's own `GET <path>`, `/describe` and `/proxy`, which never reach the endpoint. For a JWT, give `BearerAuthFilter` a validator that checks the token (see `JWTBearerValidator` in `tests/testproject/TestAuthHandlerU.pas`) and keep the JWT middleware only for `/login`.
+A private server on localhost with no token can run `AllowedHostHTTPFilter([], MCP_ENDPOINT)` instead of the bearer filter (403 unless the `Host` is `localhost`, `127.0.0.1` or `[::1]`: it stops DNS rebinding), or no filter at all. `AllowedMethodsHTTPFilter` limits the publisher's own `GET <path>`, `/describe` and `/proxy`, which never reach the endpoint. A static token or a JWT issued by the server itself (`BearerAuthHTTPFilter` with a validator, see `JWTBearerValidator` in `tests/testproject/TestAuthHandlerU.pas`) is fine for a private server or a known client; a standard MCP client cannot discover how to obtain such a token. For a remote server use [Authorization](#authorization-oauth-21-for-remote-servers).
 
 **Engine path prefix.** The path given to every filter is the full routed path: under the prefix `/api`, `/api/mcp`, not `/mcp`. Use one constant everywhere. A filter given another path matches nothing and fails silently open: `POST /api/mcp`, the session `DELETE` and the catalogue at `GET /api/mcp/describe` are then served without a token. Nothing backs the filters up.
 
@@ -142,12 +187,13 @@ Providers read the request through `Context` (the `TWebContext`: `LoggedUser`, `
 
 ## Testing ✅
 
-   Tested by six compliance suites: a Python HTTP suite (200 cases), a Python stdio suite (160 cases), a Python suite for the 2026-07-28 era (69 cases, over HTTP and stdio), a Python security suite (218 cases: the REST-to-MCP bridge filters, the endpoint's own rules and the DMVC request guards, the caller identity and a JWT middleware in front of `/mcp`; it starts the test server itself, once per configuration), a `TMCPClient` suite (21 Delphi cases, run over HTTP and stdio, in the legacy, modern and auto eras), and a `TMCPOpenAIAgent` suite (32 Delphi cases driving the agent loop, and the SSE stream reassembly, against an embedded fake LLM). The stdio suite also runs against any other stdio MCP server with `--server-independent` (70 cases against the test server; it skips the cases that name a tool, resource or prompt of the library's own test server). See the [documentation](https://www.danieleteti.it/mcp-server-delphi/) for how to build and run them.
+   Tested by seven compliance suites: a Python HTTP suite (200 cases), a Python stdio suite (160 cases), a Python suite for the 2026-07-28 era (69 cases, over HTTP and stdio), a Python authorization suite (75 cases over HTTP, 74 over HTTPS: the Protected Resource Metadata, the 401/403 challenges, JWT, introspection and Google validation against a fake IdP; `--google-live` adds the real Google `tokeninfo`; `tests/test_mcp_oauth_keycloak.py` runs the whole flow of a standard client against a real Keycloak in Docker), a Python security suite (223 cases: the REST-to-MCP bridge filters, the endpoint's own rules and the DMVC request guards, the caller identity and a JWT middleware in front of `/mcp`; it starts the test server itself, once per configuration), a `TMCPClient` suite (21 Delphi cases, run over HTTP and stdio, in the legacy, modern and auto eras), and a `TMCPOpenAIAgent` suite (32 Delphi cases driving the agent loop, and the SSE stream reassembly, against an embedded fake LLM). The stdio suite also runs against any other stdio MCP server with `--server-independent` (70 cases against the test server; it skips the cases that name a tool, resource or prompt of the library's own test server). See the [documentation](https://www.danieleteti.it/mcp-server-delphi/) for how to build and run them.
 
    ## Requirements
 
    - Delphi 11+ (Alexandria) or later
-   - DMVCFramework 3.5.x
+   - DMVCFramework 3.5.0 rc11 or later (the `Use` / `*HTTPFilter` API)
+   - For HTTPS and the token validators: TaurusTLS and the OpenSSL 3.x libraries (on Windows 64-bit: `libcrypto-3-x64.dll`, `libssl-3-x64.dll`). The test projects build for Win64.
 
    ## License
 

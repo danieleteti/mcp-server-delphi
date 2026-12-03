@@ -34,6 +34,8 @@ uses
   MVCFramework.MCP.Types,
   MVCFramework.MCP.Server,
   MVCFramework.MCP.Bridge,
+  MVCFramework.MCP.Auth,
+  MVCFramework.MCP.Auth.Validators,
   // Test provider units self-register in their initialization sections.
   // Just listing them here is enough to activate the providers.
   MCPTestToolsU,
@@ -121,6 +123,65 @@ end;
 // The DMVC request guards the flags describe: bearer token (401), or the Host
 // check when nothing authenticates (403), then the verbs (405). Origin and verb are the endpoint's own
 // (TMCPServer.AllowedOrigins), set from --allowed-origin whatever the guards.
+// MCP Authorization (OAuth 2.1 resource server): --oauth-resource <canonical URI>
+// turns it on, in place of the other authentication guards.
+//   --oauth-mode jwt (default) | introspect | google
+//   --oauth-issuer <iss>            authorization server (and iss for jwt/introspect)
+//   --oauth-jwks-uri <url>          jwt: skip the metadata discovery
+//   --oauth-audience <aud>          default: the resource
+//   --oauth-roles-claim <path>      default: roles
+//   --oauth-required-scope <scope>  repeatable
+//   --oauth-introspect-url, --oauth-client-id, --oauth-client-secret
+//   --oauth-google-client-id <id>   repeatable; --oauth-google-domain <domain> repeatable;
+//   --oauth-tokeninfo-url <url>     google: a fake tokeninfo for the tests
+function OAuthValidatorFromFlags(const AResource: string): IMCPTokenValidator;
+var
+  LMode, LAudience: string;
+  LJWT: TMCPJWTValidation;
+  LIntro: TMCPIntrospection;
+  LGoogle: TMCPGoogleValidation;
+begin
+  LMode := FlagValue('--oauth-mode', 'jwt');
+  LAudience := FlagValue('--oauth-audience', AResource);
+  if SameText(LMode, 'google') then
+  begin
+    LGoogle := TMCPGoogleValidation.Create(FlagValues('--oauth-google-client-id'));
+    LGoogle.AllowedDomains := FlagValues('--oauth-google-domain');
+    if FlagPresent('--oauth-tokeninfo-url') then
+      LGoogle.TokenInfoURL := FlagValue('--oauth-tokeninfo-url');
+    Exit(MCPGoogleValidator(LGoogle));
+  end;
+  if SameText(LMode, 'introspect') then
+  begin
+    LIntro := TMCPIntrospection.Create(FlagValue('--oauth-introspect-url'),
+      FlagValue('--oauth-client-id'), FlagValue('--oauth-client-secret'), LAudience);
+    LIntro.Issuer := FlagValue('--oauth-issuer');
+    LIntro.RolesClaim := FlagValue('--oauth-roles-claim', 'roles');
+    LIntro.UserClaims := FlagValues('--oauth-user-claim');
+    Exit(MCPIntrospectionValidator(LIntro));
+  end;
+  LJWT := TMCPJWTValidation.Create(FlagValue('--oauth-issuer'), LAudience);
+  LJWT.JWKSURI := FlagValue('--oauth-jwks-uri');
+  LJWT.RolesClaim := FlagValue('--oauth-roles-claim', 'roles');
+  LJWT.UserClaims := FlagValues('--oauth-user-claim');
+  Result := MCPJWTValidator(LJWT);
+end;
+
+procedure MountOAuth(AEngine: TMVCEngine; const APath: string);
+var
+  LResource: TMCPProtectedResource;
+  LIssuer: string;
+begin
+  LIssuer := FlagValue('--oauth-issuer');
+  if (LIssuer = '') and SameText(FlagValue('--oauth-mode', 'jwt'), 'google') then
+    LIssuer := GOOGLE_ISSUER;
+  LResource := TMCPProtectedResource.Create(FlagValue('--oauth-resource'), [LIssuer], APath);
+  LResource.ResourceName := 'MCP test server';
+  if FlagPresent('--oauth-required-scope') then
+    LResource := LResource.WithScopes(FlagValues('--oauth-required-scope'));
+  AEngine.Use(MCPProtectedResourceFilter(LResource, OAuthValidatorFromFlags(LResource.Resource)));
+end;
+
 procedure MountGuards(AEngine: TMVCEngine);
 var
   LPath, LValue: string;
@@ -136,20 +197,22 @@ begin
         LValue.Substring(0, LValue.IndexOf('=')), LValue.Substring(LValue.IndexOf('=') + 1))]
     else
       LTokens := LTokens + [TPair<string, string>.Create('test-client', LValue)];
-  if Length(LTokens) > 0 then
-    AEngine.UseHTTPFilter(BearerAuthFilter(StaticBearerTokens(LTokens), LPath))
+  if FlagPresent('--oauth-resource') then
+    MountOAuth(AEngine, LPath)
+  else if Length(LTokens) > 0 then
+    AEngine.Use(BearerAuthHTTPFilter(StaticBearerTokens(LTokens), LPath))
   else if FlagPresent('--jwt') and not FlagPresent('--jwt-lax') then
   begin
     LChecks := [TJWTCheckableClaim.ExpirationTime, TJWTCheckableClaim.NotBefore];
     if not FlagPresent('--jwt-no-iat') then
       Include(LChecks, TJWTCheckableClaim.IssuedAt);
-    AEngine.UseHTTPFilter(BearerAuthFilter(JWTBearerValidator(TEST_JWT_SECRET, LChecks), LPath));
+    AEngine.Use(BearerAuthHTTPFilter(JWTBearerValidator(TEST_JWT_SECRET, LChecks), LPath));
   end
   else if not (FlagPresent('--jwt') or FlagPresent('--auth-elsewhere')) then
-    AEngine.UseHTTPFilter(AllowedHostFilter(FlagValues('--allowed-host'), LPath));
+    AEngine.Use(AllowedHostHTTPFilter(FlagValues('--allowed-host'), LPath));
   // GET <path>/describe and /proxy of the JSON-RPC publisher never reach the
   // endpoint's hook: only a filter limits them.
-  AEngine.UseHTTPFilter(AllowedMethodsFilter([httpPOST, httpDELETE], LPath));
+  AEngine.Use(AllowedMethodsHTTPFilter([httpPOST, httpDELETE], LPath));
 end;
 
 // Test only: reports who the guard authenticated, after the rest of the pipeline.
@@ -199,7 +262,7 @@ begin
       [TJWTCheckableClaim.ExpirationTime, TJWTCheckableClaim.NotBefore, TJWTCheckableClaim.IssuedAt],
       300));
   if FlagPresent('--echo-user') then
-    AEngine.UseHTTPFilter(EchoUserFilter());
+    AEngine.Use(EchoUserFilter());
   // Controllers
   // MCP session termination controller (HTTP DELETE on /mcp) per spec 2025-03-26.
   AEngine.AddController(TMCPSessionController);

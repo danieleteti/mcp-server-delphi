@@ -265,6 +265,27 @@ def test_ping(client: MCPTestClient, result: TestResult):
         result.ok("ping: returns empty result")
 
 
+def test_meta_and_cursor_params(client: MCPTestClient, result: TestResult):
+    """Every request may carry params._meta (progressToken), the list methods a
+    cursor. MCP Inspector sends them: a server that refuses them shows no tools."""
+    print("\n--- _meta and cursor in params ---")
+
+    meta = {"_meta": {"progressToken": 1}}
+    for method in ("ping", "tools/list", "resources/list",
+                   "resources/templates/list", "prompts/list"):
+        assert_jsonrpc(result, f"{method} with _meta: accepted",
+                       client.rpc_request(method, meta))
+    for method in ("tools/list", "resources/list",
+                   "resources/templates/list", "prompts/list"):
+        assert_jsonrpc(result, f"{method} with cursor: accepted",
+                       client.rpc_request(method, {"cursor": "abc", **meta}))
+    body = assert_jsonrpc(result, "tools/call with _meta: accepted",
+                          client.rpc_request("tools/call", {"name": "echo",
+                                             "arguments": {"message": "hi"}, **meta}))
+    if body and get_tool_text(body) is not None:
+        result.ok("tools/call with _meta: tool ran")
+
+
 def test_tools_list(client: MCPTestClient, result: TestResult):
     """Test tools/list method."""
     print("\n--- Tools List ---")
@@ -2018,6 +2039,7 @@ def main():
     test_concurrent_sessions(client, result)
     test_concurrent_initialize_does_not_corrupt_server_name(client, result)
     test_ping(client, result)
+    test_meta_and_cursor_params(client, result)
     test_content_types_header(client, result)
     test_response_id_matches_request(client, result)
 

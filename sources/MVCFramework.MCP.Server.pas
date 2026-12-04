@@ -1046,11 +1046,20 @@ begin
 
   if FHandler.Modern then
   begin
-    { No sessions in this era: an Mcp-Session-Id is ignored and never echoed.
-      _meta is not a parameter of the method: the dispatcher must not see it. }
+    { No sessions in this era: an Mcp-Session-Id is ignored and never echoed. }
     FSessionId := '';
     FHandler.SessionId := '';
+  end;
+
+  { _meta (any era: progressToken and the like) is not a parameter of the
+    method, and neither is the cursor of a */list: there is no pagination,
+    every list is one page. The dispatcher must not see them, or a method
+    without parameters answers -32602 (MCP Inspector then shows no tools). }
+  if LParams <> nil then
+  begin
     LParams.Remove('_meta');
+    if LMethod.EndsWith('/list') then
+      LParams.Remove('cursor');
   end;
 end;
 

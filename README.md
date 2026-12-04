@@ -6,7 +6,7 @@
 
    ### Server · Client · Agent — a full-stack MCP toolkit for [DMVCFramework](https://github.com/danieleteti/delphimvcframework)
 
-   [![Version](https://img.shields.io/badge/version-0.10.0-brightgreen.svg)](https://github.com/danieleteti/mcp-server-delphi)
+   [![Version](https://img.shields.io/badge/version-0.11.0-brightgreen.svg)](https://github.com/danieleteti/mcp-server-delphi)
    [![License](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
    [![Delphi](https://img.shields.io/badge/Delphi-11%2B-purple.svg)](https://www.embarcadero.com/products/delphi)
 

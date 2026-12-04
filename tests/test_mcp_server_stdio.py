@@ -851,6 +851,30 @@ def test_error_tools(client: MCPStdioClient, result: TestResult) -> None:
                         f"Expected 'Something went wrong', got '{text}'")
 
 
+def test_error_codes(client, result) -> None:
+    print("\n--- Error codes (2025-03-26) ---")
+    # 2025-03-26: invalid params (unknown tool, prompt, missing argument) are
+    # -32602, a missing resource -32002, an unknown method -32601. Never code 0.
+    cases = [
+        ("tools/call: missing name", "tools/call", {}, -32602),
+        ("tools/call: unknown tool", "tools/call", {"name": "nonexistent_tool", "arguments": {}}, -32602),
+        ("tools/call: missing required param", "tools/call", {"name": "reverse_string", "arguments": {"wrong_param": "x"}}, -32602),
+        ("tools/call: no arguments object", "tools/call", {"name": "reverse_string"}, -32602),
+        ("resources/read: missing uri", "resources/read", {}, -32602),
+        ("resources/read: unknown resource", "resources/read", {"uri": "nonexistent://resource"}, -32002),
+        ("prompts/get: missing name", "prompts/get", {}, -32602),
+        ("prompts/get: unknown prompt", "prompts/get", {"name": "nonexistent_prompt"}, -32602),
+        ("unknown method", "no/such/method", {}, -32601),
+    ]
+    for name, method, params, code in cases:
+        body = client.rpc_request(method, params)
+        got = (body or {}).get("error", {}).get("code")
+        if got == code:
+            result.ok(f"{name}: error code {code}")
+        else:
+            result.fail(f"{name}: error code {code}", f"got {body}")
+
+
 def test_tools_call_errors(client: MCPStdioClient, result: TestResult) -> None:
     print("\n--- Tools Call Errors ---")
 
@@ -1551,6 +1575,7 @@ def main() -> None:
             test_content_type_tools(client, result)
             test_error_tools(client, result)
             test_tools_call_errors(client, result)    # reverse_string
+            test_error_codes(client, result)
 
             test_resources(client, result)            # config://, user://, ...
         test_resource_templates_list(client, result)

@@ -198,6 +198,13 @@ def run_common(t, res):
     st, j, h = t.call("tools/call", {"name": "no_such_tool", "arguments": {}})
     res.check(n + "unknown tool -> -32602", j.get("error", {}).get("code") == -32602, j)
 
+    # 2026-07-28, server/tools "Error Handling": input validation errors are tool
+    # execution errors (isError), so the model can read them and correct the call.
+    st, j, h = t.call("tools/call", {"name": "reverse_string", "arguments": {"wrong_param": "x"}})
+    res.check(n + "missing required argument -> isError result", j.get("result", {}).get("isError") is True, j)
+    res.check(n + "missing required argument: the message names it",
+              "Value" in json.dumps(j.get("result", {}).get("content", [])), j)
+
     st, j, h = t.call("resources/read", {"uri": "nope://missing"})
     res.check(n + "resource not found -> -32602 (not -32002)", j.get("error", {}).get("code") == -32602, j)
 

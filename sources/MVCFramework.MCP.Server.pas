@@ -1328,7 +1328,12 @@ begin
     if Arguments <> nil then
       LParams.O['arguments'] :=
         TJDOJsonObject.Parse(Arguments.ToJSON(False)) as TJDOJsonObject;
-    Result := FHandler.DoPromptsGet(LParams);
+    try
+      Result := FHandler.DoPromptsGet(LParams);
+    except
+      on E: EMCPProtocolError do
+        raise EMVCJSONRPCError.Create(E.Code, E.Message);
+    end;
   finally
     LParams.Free;
   end;

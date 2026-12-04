@@ -51,11 +51,12 @@ const
 
 // Tool-name rules imposed by OpenAI-compatible function calling.
 //
-// The MCP specification puts no constraint on a tool name, but every provider
-// that maps MCP tools onto function calling does: OpenAI, Anthropic, Azure and
+// The MCP specification (server/tools, "Tool Names") recommends 1-128
+// characters from [A-Za-z0-9_.-], dot included. The providers that map MCP
+// tools onto function calling are stricter: OpenAI, Anthropic, Azure and
 // Bedrock all reject a request whose tool names do not match
-// ^[a-zA-Z0-9_-]{1,128}$, and they reject the whole request, not the offending
-// tool. A server whose names carry a dot or a space therefore works against a
+// ^[a-zA-Z0-9_-]{1,128}$ (no dot), and they reject the whole request, not the
+// offending tool. A server whose names carry a dot or a space therefore works against a
 // hand-written client and fails against every real model, which is a painful
 // way to find out. MCPIsValidToolName answers the question; MCPSanitizeToolName
 // coerces a generated name into the accepted alphabet.

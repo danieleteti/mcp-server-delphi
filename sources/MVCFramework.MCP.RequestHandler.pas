@@ -336,9 +336,7 @@ begin
       still get a proper -32601 / -32603 error envelope. }
     if not LHasId then
       Exit(nil);
-    if FModern then
-      raise EMCPProtocolError.Create(-32601, 404, 'Method not found: ' + LMethod);
-    raise Exception.CreateFmt('Unknown method: %s', [LMethod]);
+    raise EMCPProtocolError.Create(-32601, 404, 'Method not found: ' + LMethod);
   end;
 
   { For notifications (no id), return nil }
@@ -517,7 +515,7 @@ begin
   else
     LName := '';
   if LName.IsEmpty then
-    raise Exception.Create('Missing tool name');
+    raise EMCPProtocolError.Create(-32602, 0, 'Missing tool name');
 
   if AParams.Contains('arguments') and (AParams.Types['arguments'] = jdtObject) then
     LArguments := AParams.O['arguments']
@@ -525,19 +523,23 @@ begin
     LArguments := nil;
 
   if not LServer.Tools.TryGetValue(LowerCase(LName), LToolInfo) then
-  begin
-    if FModern then
-      raise EMCPProtocolError.Create(-32602, 0, 'Unknown tool: ' + LName);
-    raise Exception.CreateFmt('Tool not found: %s', [LName]);
-  end;
+    raise EMCPProtocolError.Create(-32602, 0, 'Unknown tool: ' + LName);
 
-  { Validate required params (case-insensitive) }
+  { Validate required params (case-insensitive). 2025-03-26: invalid
+    arguments are a protocol error (-32602). 2026-07-28: an input validation
+    error is a tool execution error (isError), so the model can read it and
+    correct the call. }
   for I := 0 to High(LToolInfo.Params) do
   begin
     if LToolInfo.Params[I].Required and
        (FindArgName(LArguments, LToolInfo.Params[I].Name) = '') then
-      raise Exception.CreateFmt(
-        'Missing required parameter: %s', [LToolInfo.Params[I].Name]);
+    begin
+      if FModern then
+        Exit(TMCPToolResult.Error('Missing required parameter: ' +
+          LToolInfo.Params[I].Name).ToJSON);
+      raise EMCPProtocolError.Create(-32602, 0,
+        'Missing required parameter: ' + LToolInfo.Params[I].Name);
+    end;
   end;
 
   { Dynamic dispatch (bridge/proxy tools) }
@@ -704,7 +706,7 @@ begin
   else
     LURI := '';
   if LURI.IsEmpty then
-    raise Exception.Create('Missing resource URI');
+    raise EMCPProtocolError.Create(-32602, 0, 'Missing resource URI');
 
   { Two-step lookup:
     1) Exact match on the static resource registry (fast path, O(1)).
@@ -717,15 +719,14 @@ begin
   begin
     if not FindMatchingTemplate(LServer, LURI, LInfo, LValues) then
     begin
-      { 2026-07-28 replaced -32002 with -32602, uri in data. }
+      { 2025-03-26: -32002. 2026-07-28 replaced it with -32602. uri in data. }
+      LNotFound := TJDOJsonObject.Create;
+      LNotFound.S['uri'] := LURI;
       if FModern then
-      begin
-        LNotFound := TJDOJsonObject.Create;
-        LNotFound.S['uri'] := LURI;
         raise EMCPProtocolError.Create(-32602, 0,
           'Resource not found: ' + LURI, LNotFound);
-      end;
-      raise Exception.Create('Resource not found: ' + LURI);
+      raise EMCPProtocolError.Create(-32002, 0,
+        'Resource not found: ' + LURI, LNotFound);
     end;
   end
   else if LInfo.IsTemplate then
@@ -733,7 +734,7 @@ begin
     // "scheme://x/{id}" is not a real resource, only a description of a
     // family of resources. Reject explicitly so that a misconfigured client
     // doesn't see an "unbound variable in URI" error from the user method.
-    raise Exception.Create(
+    raise EMCPProtocolError.Create(-32602, 0,
       'URI "' + LURI + '" is a template, not a concrete resource. ' +
       'Expand the {variables} and call resources/read with a real URI.');
 
@@ -812,10 +813,10 @@ begin
   else
     LName := '';
   if LName.IsEmpty then
-    raise Exception.Create('Missing prompt name');
+    raise EMCPProtocolError.Create(-32602, 0, 'Missing prompt name');
 
   if not LServer.Prompts.TryGetValue(LowerCase(LName), LInfo) then
-    raise Exception.Create('Prompt not found: ' + LName);
+    raise EMCPProtocolError.Create(-32602, 0, 'Prompt not found: ' + LName);
 
   LOwnsArgs := False;
   if (AParams <> nil) and AParams.Contains('arguments') and

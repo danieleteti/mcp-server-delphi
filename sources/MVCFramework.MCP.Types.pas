@@ -30,7 +30,7 @@ uses
   System.SysUtils, JsonDataObjects, MVCFramework;
 
 const
-  MCP_SERVER_LIBRARY_VERSION = '0.11.2';
+  MCP_SERVER_LIBRARY_VERSION = '0.11.3';
   { Legacy era: initialize handshake and Mcp-Session-Id. }
   MCP_PROTOCOL_VERSION = '2025-03-26';
   { Modern era (2026-07-28): stateless, version and capabilities travel in the

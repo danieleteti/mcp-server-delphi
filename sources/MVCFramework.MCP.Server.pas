@@ -233,6 +233,7 @@ type
     destructor Destroy; override;
 
     { Hooks called by DMVCFramework JSONRPC publisher }
+    procedure OnBeforeParseHook(const Context: TWebContext; const JSON: TJDOJsonObject);
     procedure OnBeforeRoutingHook(const Context: TWebContext; const JSON: TJDOJsonObject);
     procedure OnAfterCallHook(const Context: TWebContext; const JSONResponse: TJDOJsonObject);
 
@@ -952,6 +953,14 @@ begin
 end;
 
 { --- Hooks --- }
+
+procedure TMCPEndpoint.OnBeforeParseHook(const Context: TWebContext; const JSON: TJDOJsonObject);
+begin
+  { Called before the body is parsed (DMVCFramework after 3.5.0 rc12; JSON
+    is nil): a body that is not JSON gets the same 403 or 405 as one that is,
+    from OnAfterCallHook. A valid body is checked again in OnBeforeRoutingHook. }
+  FRefusedStatus := MCPEndpointRefusal(Context, [httpPOST]);
+end;
 
 procedure TMCPEndpoint.OnBeforeRoutingHook(const Context: TWebContext; const JSON: TJDOJsonObject);
 var

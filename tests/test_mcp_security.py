@@ -320,6 +320,16 @@ def test_guard_origin_and_host(exe: str, r: Result):
         r.check("Origin in the list: served (initialize: 200)", resp.status_code == 200, f"HTTP {resp.status_code}")
         resp = rpc("initialize", INIT, headers=AUTH)
         r.check("no Origin: served (initialize: 200)", resp.status_code == 200, f"HTTP {resp.status_code}")
+        # The Origin rule runs before the body is parsed (OnBeforeParseHook): a body
+        # that is not JSON gets the same 403, not a parse error.
+        not_json = {**AUTH, "Content-Type": "application/json"}
+        resp = requests.post(URL, data=b"{ this is not json",
+                             headers={**not_json, "Origin": "http://evil.example"})
+        r.check("Origin not in the list, body not JSON: 403", resp.status_code == 403,
+                f"HTTP {resp.status_code} {resp.text[:100]}")
+        resp = requests.post(URL, data=b"{ this is not json", headers=not_json)
+        r.check("no Origin, body not JSON: the parse error (-32700)",
+                resp.status_code == 200 and '-32700' in resp.text, f"HTTP {resp.status_code} {resp.text[:100]}")
     with Server(exe):  # guard on, no token
         resp = rpc("initialize", INIT, headers={"Origin": "http://localhost:5173"})
         r.check("empty Origin list refuses every Origin: 403", resp.status_code == 403, f"HTTP {resp.status_code}")

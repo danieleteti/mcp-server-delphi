@@ -68,7 +68,7 @@ begin
 
   // Resolve output path: first CLI argument or default to .\generated
   if ParamCount >= 1 then
-    LOutputPath := ParamStr(1)
+    LOutputPath := TPath.GetFullPath(ParamStr(1)) // ForceDirectories refuses a bare relative name
   else
     LOutputPath := TPath.Combine(ExtractFilePath(ParamStr(0)), 'generated');
 

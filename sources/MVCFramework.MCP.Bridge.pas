@@ -712,6 +712,23 @@ var
   LDate, LURLExpr, LQuerySep: string;
   LHasBody: Boolean;
   LBodyParamName: string;
+
+  // The Pascal expression that puts a parameter in the URL: the same text the
+  // runtime bridge sends (percent-encoded string, invariant float, true/false).
+  function URLValueExpr(const AParam: TMCPBridgeParamInfo): string;
+  begin
+    case AParam.TypeKind of
+      tkInteger, tkInt64:
+        Result := AParam.Name + '.ToString';
+      tkFloat:
+        Result := 'FloatToStr(' + AParam.Name + ', TFormatSettings.Invariant)';
+      tkEnumeration:
+        Result := 'BoolToStr(' + AParam.Name + ', True).ToLower';
+    else
+      Result := 'TNetEncoding.URL.Encode(' + AParam.Name + ').Replace(''+'', ''%20'', [rfReplaceAll])';
+    end;
+  end;
+
 begin
   LProviderName := ToolNameToProviderName(AControllerClassName);
   LUnitName := 'MCP' + AControllerClassName;
@@ -838,7 +855,7 @@ begin
         begin
           LURLExpr := StringReplace(LURLExpr,
             '($' + LParam.Name + ')',
-            '''+' + LParam.Name + '.ToString+''',
+            '''+' + URLValueExpr(LParam) + '+''',
             [rfReplaceAll, rfIgnoreCase]);
           // Also handle typed form ($name:type)
           var LTypedPat := LowerCase('($' + LParam.Name + ':');
@@ -849,7 +866,7 @@ begin
             var LClosePos := Pos(')', LURLExpr, LTypedStart);
             if LClosePos > 0 then
               LURLExpr := Copy(LURLExpr, 1, LTypedStart - 1) +
-                '''+' + LParam.Name + '.ToString+''' +
+                '''+' + URLValueExpr(LParam) + '+''' +
                 Copy(LURLExpr, LClosePos + 1, MaxInt);
           end;
         end;
@@ -857,12 +874,8 @@ begin
       for LParam in LRoute.Params do
         if LParam.Kind = bpkQuery then
         begin
-          if LParam.TypeKind = tkEnumeration then
-            LURLExpr := LURLExpr + '+''' + LQuerySep + LParam.Name + '=''+' +
-              LParam.Name + '.ToString.ToLower'
-          else
-            LURLExpr := LURLExpr + '+''' + LQuerySep + LParam.Name + '=''+' +
-              LParam.Name + '.ToString';
+          LURLExpr := LURLExpr + '+''' + LQuerySep + LParam.Name + '=''+' +
+            URLValueExpr(LParam);
           LQuerySep := '&';
         end;
 

@@ -25,7 +25,7 @@ The project files can also be opened and built directly in the Delphi IDE.
 ## Tests
 
 ```bash
-tests\build_all.bat   # builds testproject, clientproject, agentproject (Win64 Debug; set BDS to override the RAD Studio path). The projects need DMVCFramework 3.5.0 rc11 or later (`AEngine.Use`, `*HTTPFilter`); HTTPS and the OAuth validators load the 64-bit OpenSSL 3 DLLs (`libcrypto-3-x64.dll`, `libssl-3-x64.dll`)
+tests\build_all.bat   # builds testproject, clientproject, agentproject, the logorder probe, the sample, every quickstart and tests/codegencheck (the unit written by quickstart_codegen must compile) (Win64 Debug; set BDS to override the RAD Studio path). The projects need DMVCFramework master a76a5573 or later (earlier versions lack the JWKS client fix and the pre-parse hook for the Origin/verb check) (`AEngine.Use`, `*HTTPFilter`); HTTPS and the OAuth validators load the 64-bit OpenSSL 3 DLLs (`libcrypto-3-x64.dll`, `libssl-3-x64.dll`)
 tests\run_all.bat     # starts the test server, then runs every suite and propagates the first failure
 ```
 

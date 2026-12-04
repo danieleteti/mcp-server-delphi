@@ -18,7 +18,7 @@
 // Endpoints:
 //   GET  /api/books              -> list all books (hard-coded demo data)
 //   GET  /api/books/($id)        -> get one book by id
-//   GET  /api/books/search?q=... -> search by keyword (returns empty results)
+//   GET  /api/books/search?q=... -> search the titles (case-insensitive)
 //   POST /api/books              -> echo-create (returns the body as received)
 //
 // ***************************************************************************
@@ -61,7 +61,8 @@ type
 implementation
 
 uses
-  System.SysUtils;
+  System.SysUtils,
+  JsonDataObjects;
 
 const
   BOOKS_JSON =
@@ -93,8 +94,32 @@ begin
 end;
 
 procedure TBooksController.SearchBooks(const q: string; const limit: Integer);
+var
+  LBooks: TJDOJsonArray;
+  LResponse: TJDOJsonObject;
+  LMax, I: Integer;
 begin
-  Render(Format('{"q":"%s","limit":%d,"results":[]}', [q, limit]));
+  LMax := limit;
+  if LMax <= 0 then // a caller that leaves limit out may still send limit=0
+    LMax := 10;
+  LBooks := TJDOJsonArray.Parse(BOOKS_JSON) as TJDOJsonArray;
+  try
+    LResponse := TJDOJsonObject.Create;
+    try
+      LResponse.S['q'] := q;
+      LResponse.I['limit'] := LMax;
+      LResponse.A['results'];
+      for I := 0 to LBooks.Count - 1 do
+        if (LResponse.A['results'].Count < LMax) and
+          LBooks.O[I].S['title'].ToLower.Contains(q.ToLower) then
+          LResponse.A['results'].Add(LBooks.O[I].Clone);
+      Render(LResponse.ToJSON);
+    finally
+      LResponse.Free;
+    end;
+  finally
+    LBooks.Free;
+  end;
 end;
 
 procedure TBooksController.CreateBook(const body: string);

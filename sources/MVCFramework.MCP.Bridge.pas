@@ -118,7 +118,7 @@ type
     FServer: TMCPServer;
     function ToolNameToMethodName(const AToolName: string): string;
     function ToolNameToProviderName(const AControllerClassName: string): string;
-    procedure WriteProviderFile(const AOutputPath, AControllerClassName: string; ARoutes: TArray<TMCPBridgeRouteInfo>);
+    procedure WriteProviderFile(const AOutputPath, AControllerClassName, ABaseURL: string; ARoutes: TArray<TMCPBridgeRouteInfo>);
   public
     constructor Create(AServer: TMCPServer);
     procedure GenerateAll(const AOutputPath: string);
@@ -702,7 +702,7 @@ begin
   Result := 'T' + LName + 'MCPProvider';
 end;
 
-procedure TMCPBridgeCodeGen.WriteProviderFile(const AOutputPath, AControllerClassName: string; ARoutes: TArray<TMCPBridgeRouteInfo>);
+procedure TMCPBridgeCodeGen.WriteProviderFile(const AOutputPath, AControllerClassName, ABaseURL: string; ARoutes: TArray<TMCPBridgeRouteInfo>);
 var
   LFileName, LProviderName, LUnitName: string;
   LSB: TStringBuilder;
@@ -803,7 +803,7 @@ begin
     LSB.AppendLine('constructor ' + LProviderName + '.Create;');
     LSB.AppendLine('begin');
     LSB.AppendLine('  inherited;');
-    LSB.AppendLine('  FBaseURL := ''http://localhost:8080''; // TODO: move to config / .env');
+    LSB.AppendLine('  FBaseURL := ' + QuotedStr(ABaseURL) + '; // the URL given to RegisterFromEngine; TODO: move to config / .env');
     LSB.AppendLine('end;');
     LSB.AppendLine('');
 
@@ -930,6 +930,7 @@ end;
 procedure TMCPBridgeCodeGen.GenerateAll(const AOutputPath: string);
 var
   LByController: TDictionary<string, TList<TMCPBridgeRouteInfo>>;
+  LBaseURLs: TDictionary<string, string>;
   LDynProvider: TMCPToolProvider;
   LBridgeProvider: TMCPBridgeProvider;
   LRoute: TMCPBridgeRouteInfo;
@@ -939,6 +940,7 @@ var
   I: Integer;
 begin
   LByController := TDictionary<string, TList<TMCPBridgeRouteInfo>>.Create;
+  LBaseURLs := TDictionary<string, string>.Create;
   try
     for LDynProvider in FServer.DynamicProviders do
     begin
@@ -950,6 +952,7 @@ begin
         begin
           LGroup := TList<TMCPBridgeRouteInfo>.Create;
           LByController.Add(LRoute.ControllerClassName, LGroup);
+          LBaseURLs.Add(LRoute.ControllerClassName, LBridgeProvider.BaseURL);
         end;
         LGroup.Add(LRoute);
       end;
@@ -960,12 +963,13 @@ begin
       SetLength(LRoutesArray, LPair.Value.Count);
       for I := 0 to LPair.Value.Count - 1 do
         LRoutesArray[I] := LPair.Value[I];
-      WriteProviderFile(AOutputPath, LPair.Key, LRoutesArray);
+      WriteProviderFile(AOutputPath, LPair.Key, LBaseURLs[LPair.Key], LRoutesArray);
     end;
   finally
     for LPair in LByController do
       LPair.Value.Free;
     LByController.Free;
+    LBaseURLs.Free;
   end;
 end;
 

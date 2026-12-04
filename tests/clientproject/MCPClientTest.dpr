@@ -34,6 +34,8 @@ uses
   System.JSON,
   System.TypInfo,
   System.Generics.Collections,  // expand TJSONArray.GetValue inline calls
+  System.Net.HttpClient,
+  System.Net.URLClient,
   MVCFramework.MCP.Client,
   MVCFramework.MCP.Client.Stdio;
 
@@ -560,6 +562,46 @@ begin
   LMessages.Free;
 end;
 
+// The server forgets the session (here: DELETE, like an expiry or a restart)
+// and answers 404 to the next request. The client must open a new session by
+// itself and the call must still succeed (Streamable HTTP, 2025-03-26).
+procedure TestSessionRecovery(AClient: TMCPClient; AR: TTestRunner);
+var
+  LOldSession, LResult: string;
+  LHTTP: THTTPClient;
+  LResp: IHTTPResponse;
+begin
+  AR.Section('Session recovery (404)');
+  LOldSession := AClient.SessionID;
+  LHTTP := THTTPClient.Create;
+  try
+    LResp := LHTTP.Delete(AClient.URL, nil,
+      [TNameValuePair.Create('Mcp-Session-Id', LOldSession)]);
+    if (LResp.StatusCode < 200) or (LResp.StatusCode >= 300) then
+    begin
+      AR.Fail('DELETE of the session', LResp.StatusCode.ToString);
+      Exit;
+    end;
+  finally
+    LHTTP.Free;
+  end;
+  try
+    LResult := AClient.CallTool('reverse_string',
+      TJSONObject.Create.AddPair('Value', 'abc'));
+    if LResult = 'cba' then
+      AR.Ok('tools/call after the session was deleted: served on a new session')
+    else
+      AR.Fail('tools/call after the session was deleted', LResult);
+    if (AClient.SessionID <> '') and (AClient.SessionID <> LOldSession) then
+      AR.Ok('a new session id was captured')
+    else
+      AR.Fail('new session id', 'still "' + AClient.SessionID + '"');
+  except
+    on E: Exception do
+      AR.Fail('tools/call after the session was deleted', E.ClassName + ': ' + E.Message);
+  end;
+end;
+
 // ──────────────────────────────────────────────────────────────────────────
 // Main
 // ──────────────────────────────────────────────────────────────────────────
@@ -611,6 +653,8 @@ begin
         TestResourceTemplates(LClient, LR);
         TestPrompts(LClient, LR);
         TestBridge(LClient, LR);
+        if (LClient is TMCPClient) and (LClient.ActiveEra = mpeLegacy) then
+          TestSessionRecovery(TMCPClient(LClient), LR);
       end
       else
         WriteLn('FATAL: handshake failed, skipping remaining tests');

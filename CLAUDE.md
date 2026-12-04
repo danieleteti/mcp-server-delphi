@@ -31,7 +31,7 @@ tests\run_all.bat     # starts the test server, then runs every suite and propag
 
 Seven suites run: the Python HTTP compliance suite, the Python stdio suite, the Python security suite, the Python authorization suite (`tests/test_mcp_oauth.py`, run over HTTP and HTTPS), the Delphi `TMCPClient` suite over HTTP and over stdio, and the `TMCPOpenAIAgent` suite driven by an embedded fake LLM.
 
-Last counts: HTTP 200, stdio 160, 2026-07-28 era 69 (HTTP + stdio, `tests/test_mcp_modern.py`), security 232, authorization 75 (HTTP) and 74 (HTTPS), real IdP 11 (HTTP and HTTPS), Keycloak 11, `TMCPClient` 21 each over HTTP and stdio and in the legacy, modern (`--era modern`) and auto eras, agent 32.
+Last counts: HTTP 200, stdio 160, 2026-07-28 era 69 (HTTP + stdio, `tests/test_mcp_modern.py`), security 232, authorization 75 (HTTP) and 74 (HTTPS), real IdP 11 (HTTP and HTTPS), Keycloak 11, `TMCPClient` 21 each over HTTP and stdio and in the legacy, modern (`--era modern`) and auto eras (23 over HTTP in the legacy era: the session recovery after a 404), agent 32.
 
 The security suite (`tests/test_mcp_security.py`) starts the test server itself, on port 8086, once per configuration. The configuration is chosen with flags read by `tests/testproject/TestFlagsU.pas` (`--auth-token`, `--jwt`, `--jwt-lax`, `--auth-elsewhere`, `--guard-path`, `--mcp-path` (the endpoint, the session controller and the guards on another path), `--bridge-*`, ...).
 

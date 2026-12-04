@@ -54,7 +54,9 @@
   The first response carries an `Mcp-Session-Id` header. The client memorizes
   it and replays it on every subsequent request so the server can correlate
   state across calls. DELETE on the endpoint destroys the session (not
-  implemented here — the spec considers it optional).
+  implemented here — the spec considers it optional). When the server answers
+  404 (the session expired, was deleted, or the server restarted), the client
+  initializes again and sends the request once more on the new session.
 
   -- JSON ownership conventions --
   This unit uses `System.JSON` (TJSONObject / TJSONArray) which has no ARC
@@ -352,10 +354,22 @@ function TMCPClient.RPC(const AMethod: string; AParams: TJSONObject;
   ANotify: Boolean): TJSONObject;
 var
   LBody: TJSONObject;
-  LStream: TStringStream;
   LResp: IHTTPResponse;
-  LSID, LRespBody, LName: string;
+  LSID, LRespBody, LName, LPayload: string;
   LValue: TJSONValue;
+
+  function Post: IHTTPResponse;
+  var
+    LStream: TStringStream;
+  begin
+    LStream := TStringStream.Create(LPayload, TEncoding.UTF8);
+    try
+      Result := FHTTP.Post(FURL, LStream, nil, BuildHeaders(AMethod, LName));
+    finally
+      LStream.Free;
+    end;
+  end;
+
 begin
   Result := nil;
 
@@ -392,16 +406,25 @@ begin
     if not ANotify then
       LBody.AddPair('id', TJSONNumber.Create(NextID));
 
-    // 2) Synchronous POST.
-    LStream := TStringStream.Create(LBody.ToJSON, TEncoding.UTF8);
-    try
-      LResp := FHTTP.Post(FURL, LStream, nil, BuildHeaders(AMethod, LName));
-    finally
-      LStream.Free;
-    end;
+    LPayload := LBody.ToJSON;
   finally
     // Freeing LBody also frees AParams (now its child).
     LBody.Free;
+  end;
+
+  // 2) Synchronous POST.
+  LResp := Post;
+
+  // 404 on a request with a session: the server no longer knows it (expired,
+  // deleted, server restarted). The spec (Streamable HTTP, 2025-03-26) says
+  // the client MUST start a new session; the server did not run the request,
+  // so it is sent once more on the new one. Not for initialize itself: it is
+  // sent with no session, so this cannot recurse.
+  if (LResp.StatusCode = 404) and (not ModernActive) and (FSessionID <> '') then
+  begin
+    FSessionID := '';
+    InitializeLegacy;
+    LResp := Post;
   end;
 
   // 3) HTTP validation.
